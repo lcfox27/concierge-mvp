@@ -1,13 +1,17 @@
 {
   "expo": {
     "name": "mobile",
-    "slug": "mobile",
+    "slug": "concierge-mvp",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.lcfox27.conciergemvp",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -22,6 +26,18 @@
     },
     "plugins": [
       "expo-sharing"
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "9ed7c47b-fb86-4819-9434-309406d6b432"
+      }
+    },
+    "owner": "lcfox27",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/9ed7c47b-fb86-4819-9434-309406d6b432"
+    }
   }
 }
