@@ -14,7 +14,7 @@ import * as Notifications from 'expo-notifications';
 import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 
-const BACKEND_URL = 'https://YOUR_NGROK_DOMAIN.ngrok-free.app';
+const BACKEND_URL = 'https://github.dev';
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({

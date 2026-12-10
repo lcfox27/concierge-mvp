@@ -115,7 +115,7 @@ def build_vapi_payload(booking: Dict[str, Any]) -> Dict[str, Any]:
             },
             "voice": {"provider": "11labs", "voiceId": "burt"},
             "transcriber": {"provider": "deepgram", "model": "nova-2", "language": "en-US"},
-            "voicemailDetection": {"provider": "vapi", "enabled": True},
+            "voicemailDetection": {"provider": "vapi"},
             "voicemailMessage": "",
             "maxDurationSeconds": 240,
             "serverUrl": f"{NGROK_BASE_URL}/webhooks/vapi",
@@ -197,6 +197,10 @@ async def create_booking(req: BookingRequest):
 
     return {"booking_id": booking_id, "status": record["status"]}
 
+
+@app.get("/bookings")
+async def list_bookings():
+    return list(BOOKINGS.values())
 
 @app.get("/bookings/{booking_id}")
 async def get_booking(booking_id: str):
