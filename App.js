@@ -14,7 +14,7 @@ import * as Notifications from 'expo-notifications';
 import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 
-const BACKEND_URL = 'https://github.dev';
+const BACKEND_URL = 'concierge-mvp-production.up.railway.app';
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
