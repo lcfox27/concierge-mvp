@@ -14,8 +14,8 @@ import * as Notifications from 'expo-notifications';
 import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 
-const BACKEND_URL = 'https://concierge-mvp-production.up.railway.app';
-const APP_API_KEY = 'yffPLCmc4OOWwqr_VOP7mBk7W7a_Xg05eS6emGI8QkY';
+const BACKEND_URL = 'concierge-mvp-production-0be9ba74.up.railway.app';
+const APP_API_KEY = 'g60SXWwLW2A_UbM7TzZxROsAaxVBd9yHqtEx71Zb3Zo';
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
