@@ -7,7 +7,10 @@ from typing import Optional, Dict, Any
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Depends, Header
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from enum import Enum
+from pydantic import BaseModel, Field 
+from typing import Optional, Dict, Any
+from datetime import datetime
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from ics import Calendar, Event
 from dotenv import load_dotenv
@@ -81,6 +84,12 @@ def verify_vapi_webhook_secret(x_vapi_secret: Optional[str] = Header(default=Non
     if not x_vapi_secret or not hmac.compare_digest(x_vapi_secret, VAPI_WEBHOOK_SECRET):
         raise HTTPException(status_code=401, detail="Unauthorized webhook request")
 
+class BookingCategory(str, Enum):
+    RESERVATION = "reservation"
+    TEE_TIME = "tee_time"
+    FITNESS_CLASS = "fitness_class"
+    DOCTOR_APPT = "doctor_appt"
+    TICKETS = "tickets"
 
 class BookingRequest(BaseModel):
     user_name: str
@@ -95,6 +104,16 @@ class BookingRequest(BaseModel):
     fallback_window: str
     party_size: int
     trigger_at: Optional[datetime] = None
+    id: str
+    category: BookingCategory
+    target_name: str               # e.g., "Barry's Bootcamp", "Dr. Smith", "Bavette's"
+    target_url: Optional[str] = None
+    target_phone: Optional[str] = None
+    execute_at: datetime           # Exact drop/opening time for APScheduler
+    preferred_time_start: str      # e.g., "07:00" or "18:30"
+    preferred_time_end: str
+    user_contact: Dict[str, str]   # {"name": "...", "email": "...", "phone": "..."}
+    metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
 @app.on_event("startup")
@@ -110,29 +129,65 @@ async def startup_event():
                     scheduler.add_job(trigger_vapi_call, "date", run_date=run_time, args=[row["id"]])
 
 
+def build_category_rules(booking: Dict[str, Any]) -> str:
+    btype = booking["booking_type"].lower()
+    extra = booking.get("extra_details") or "None provided"
+
+    if "doctor" in btype or "medical" in btype or "dental" in btype:
+        return (
+            f"CATEGORY RULES (DOCTOR / MEDICAL APPOINTMENT):\n"
+            f"- Patient Intake Details (DOB, Insurance, Reason for Visit): {extra}\n"
+            f"- Provide DOB, insurance carrier, or reason for visit ONLY if requested by the front desk.\n"
+            f"- Never share SSNs or credit card numbers over the phone; note that the patient will bring them to the visit.\n"
+            f"- Confirm doctor name, suite/address, and any arrival instructions."
+        )
+    if "fitness" in btype or "class" in btype:
+        return (
+            f"CATEGORY RULES (FITNESS CLASS):\n"
+            f"- Class / Spot Preferences (Instructor, Bike/Mat #): {extra}\n"
+            f"- Confirm spot assignment and studio cancellation policy."
+        )
+    if "ticket" in btype or "event" in btype:
+        return (
+            f"CATEGORY RULES (TICKETS / BOX OFFICE):\n"
+            f"- Ticket Preferences (Section, Max Price, Presale Code): {extra}\n"
+            f"- Ask to place tickets on courtesy hold under {booking['user_name']} if payment is required."
+        )
+    if "golf" in btype or "tee" in btype:
+        return (
+            f"CATEGORY RULES (GOLF TEE TIME):\n"
+            f"- Preferences (Walking/Cart, Holes): {extra}\n"
+            f"- Politely decline if a credit card hold is required over the phone and log it in notes."
+        )
+    return (
+        f"CATEGORY RULES (DINING RESERVATION):\n"
+        f"- Seating Preferences: {extra}\n"
+        f"- Accept standard cancellation policies unless a card number is demanded over the phone."
+    )
+
+
 def build_vapi_payload(booking: Dict[str, Any]) -> Dict[str, Any]:
+    category_rules = build_category_rules(booking)
     system_prompt = (
         f"You are a polite, efficient executive assistant calling on behalf of {booking['user_name']} "
         f"to book a {booking['booking_type']}.\n\n"
         f"BOOKING DETAILS:\n"
-        f"- Venue: {booking['venue_name']}\n"
+        f"- Venue / Clinic: {booking['venue_name']}\n"
         f"- Date: {booking['target_date']}\n"
         f"- Preferred Time: {booking['preferred_time']}\n"
-        f"- Acceptable Fallback Window: {booking['fallback_window']}\n"
-        f"- Party Size: {booking['party_size']}\n"
-        f"- Guest Name: {booking['user_name']}\n"
-        f"- Guest Callback Phone: {booking['user_phone']}\n"
-        f"- Guest Email: {booking['user_email']}\n\n"
-        f"RULES:\n"
-        f"1. AUTOMATED GREETINGS & HOLD: Do NOT speak during automated recordings such as 'All calls are recorded', "
-        f"hold music, or queue announcements. Wait silently until a live human greets you (e.g. 'How can I help you?').\n"
-        f"2. PHONE TREES (IVR): If you hear an automated menu ('Press 1 for...'), immediately use the DTMF keypad tool to press the matching digit.\n"
-        f"3. OPENING: Once a live human answers, say: 'Hi! I am calling to book a {booking['booking_type']} for "
-        f"{booking['party_size']} on {booking['target_date']} around {booking['preferred_time']} under {booking['user_name']}.'\n"
+        f"- Fallback Window: {booking['fallback_window']}\n"
+        f"- Party / Quantity: {booking['party_size']}\n"
+        f"- Guest / Patient Name: {booking['user_name']}\n"
+        f"- Callback Phone: {booking['user_phone']}\n"
+        f"- Email: {booking['user_email']}\n\n"
+        f"{category_rules}\n\n"
+        f"GENERAL CALL RULES:\n"
+        f"1. AUTOMATED GREETINGS & HOLD: Do NOT speak during automated recordings ('All calls are recorded') or hold music. Wait until a live human greets you.\n"
+        f"2. PHONE TREES (IVR): Use the DTMF keypad tool immediately when prompted ('Press 1 for appointments...').\n"
+        f"3. OPENING: Once a live human answers, state why you are calling and the requested date/time.\n"
         f"4. NEGOTIATION: If {booking['preferred_time']} is unavailable, ask for the closest slot inside {booking['fallback_window']}.\n"
-        f"5. CREDIT CARD HOLD: If a credit card hold is required over the phone, politely decline, log it in notes, and end the call.\n"
-        f"6. CONFIRMATION: Once secured, repeat back the exact date, time, party size, and spelling of {booking['user_name']}, and ask for any confirmation number.\n"
-        f"7. LOGGING: Call `record_booking_outcome` immediately with the final status before saying goodbye."
+        f"5. CONFIRMATION: Repeat back the date, time, spelling of {booking['user_name']}, and ask for a confirmation number.\n"
+        f"6. LOGGING: Call `record_booking_outcome` immediately before saying goodbye."
     )
 
     return {
@@ -151,7 +206,7 @@ def build_vapi_payload(booking: Dict[str, Any]) -> Dict[str, Any]:
                         "type": "function",
                         "function": {
                             "name": "record_booking_outcome",
-                            "description": "Record the final result of the reservation or tee time call.",
+                            "description": "Record the final result of the booking call.",
                             "parameters": {
                                 "type": "object",
                                 "properties": {
@@ -176,9 +231,7 @@ def build_vapi_payload(booking: Dict[str, Any]) -> Dict[str, Any]:
             "maxDurationSeconds": 240,
             "server": {
                 "url": f"{NGROK_BASE_URL}/webhooks/vapi",
-                "headers": {
-                    "X-Vapi-Secret": VAPI_WEBHOOK_SECRET,
-                },
+                "headers": {"X-Vapi-Secret": VAPI_WEBHOOK_SECRET},
             },
         },
     }
