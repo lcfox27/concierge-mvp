@@ -8,14 +8,28 @@ import {
   ScrollView,
   Alert,
   Platform,
+  Linking,
+  ActivityIndicator,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { createClient } from '@supabase/supabase-js';
 import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
 import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 
-const BACKEND_URL = 'concierge-mvp-production-0be9ba74.up.railway.app';
-const APP_API_KEY = 'g60SXWwLW2A_UbM7TzZxROsAaxVBd9yHqtEx71Zb3Zo';
+const BACKEND_URL = 'https://concierge-mvp-production.up.railway.app';
+const SUPABASE_URL = 'https://dlzazepetcujlejyallw.supabase.co';
+const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_uWb4Q61erccFqoXE7Xc5ig_nYeMW1Wk';
+
+const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+  auth: {
+    storage: AsyncStorage,
+    autoRefreshToken: true,
+    persistSession: true,
+    detectSessionInUrl: false,
+  },
+});
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -25,18 +39,37 @@ Notifications.setNotificationHandler({
   }),
 });
 
+const CATEGORIES = [
+  { id: 'dinner reservation', label: 'Dining' },
+  { id: 'golf tee time', label: 'Golf' },
+  { id: 'fitness class', label: 'Classes' },
+  { id: 'doctor appointment', label: 'Doctors' },
+  { id: 'event tickets', label: 'Tickets' },
+];
+
 export default function App() {
+  const [session, setSession] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authMode, setAuthMode] = useState('signin');
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+
   const [expoPushToken, setExpoPushToken] = useState('');
   const [bookingType, setBookingType] = useState('dinner reservation');
+  const [channel, setChannel] = useState('voice');
   const [venueName, setVenueName] = useState('');
   const [venuePhone, setVenuePhone] = useState('');
+  const [targetUrl, setTargetUrl] = useState('');
+  const [portalUsername, setPortalUsername] = useState('');
+  const [portalPassword, setPortalPassword] = useState('');
   const [targetDate, setTargetDate] = useState('2026-12-12');
   const [preferredTime, setPreferredTime] = useState('07:30 PM');
   const [fallbackWindow, setFallbackWindow] = useState('06:30 PM to 09:00 PM');
   const [partySize, setPartySize] = useState('2');
+  const [extraDetails, setExtraDetails] = useState('');
   const [userName, setUserName] = useState('');
   const [userPhone, setUserPhone] = useState('');
-  const [userEmail, setUserEmail] = useState('');
   const [triggerAt, setTriggerAt] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [bookings, setBookings] = useState([]);
@@ -44,35 +77,49 @@ export default function App() {
   const notificationListener = useRef();
   const responseListener = useRef();
 
-  const authHeaders = {
-    'Content-Type': 'application/json',
-    'X-API-Key': APP_API_KEY,
-  };
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data: { session: currentSession } }) => {
+      setSession(currentSession);
+      setAuthLoading(false);
+    });
 
-  const fetchBookings = async () => {
+    const { data: authSub } = supabase.auth.onAuthStateChange((_event, newSession) => {
+      setSession(newSession);
+    });
+
+    return () => {
+      authSub?.subscription?.unsubscribe();
+    };
+  }, []);
+
+  const fetchBookings = async (activeSession = session) => {
+    if (!activeSession?.access_token) return;
     try {
       const res = await fetch(`${BACKEND_URL}/bookings`, {
-        headers: { 'X-API-Key': APP_API_KEY },
+        headers: { Authorization: `Bearer ${activeSession.access_token}` },
       });
       if (res.ok) {
         const data = await res.json();
         setBookings(Array.isArray(data) ? data : []);
       }
-    } catch (e) {
-      // Ignore transient polling errors
-    }
+    } catch (e) {}
   };
 
   useEffect(() => {
+    if (!session) {
+      setBookings([]);
+      return;
+    }
+
     registerForPushNotificationsAsync().then((token) => {
       if (token) setExpoPushToken(token);
     });
 
-    fetchBookings();
-    const interval = setInterval(fetchBookings, 4000);
+    fetchBookings(session);
+    const interval = setInterval(() => fetchBookings(session), 4000);
 
     notificationListener.current = Notifications.addNotificationReceivedListener((notification) => {
-      fetchBookings();
+      fetchBookings(session);
       const data = notification.request.content.data;
       if (data?.ics_base64) {
         promptSaveCalendar(data.ics_base64, data.booking_id);
@@ -80,7 +127,7 @@ export default function App() {
     });
 
     responseListener.current = Notifications.addNotificationResponseReceivedListener((response) => {
-      fetchBookings();
+      fetchBookings(session);
       const data = response.notification.request.content.data;
       if (data?.ics_base64) {
         handleOpenIcsFile(data.ics_base64, data.booking_id);
@@ -96,11 +143,57 @@ export default function App() {
         Notifications.removeNotificationSubscription(responseListener.current);
       }
     };
-  }, []);
+  }, [session]);
+
+  const handleSelectCategory = (catId) => {
+    setBookingType(catId);
+    // Automatically suggest the best default channel per category
+    if (catId === 'event tickets') {
+      setChannel('web');
+    } else if (catId === 'doctor appointment') {
+      setChannel('voice');
+    }
+  };
+
+  const handleAuthSubmit = async () => {
+    if (!authEmail || !authPassword) {
+      Alert.alert('Missing Credentials', 'Enter both your email and password.');
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      if (authMode === 'signup') {
+        const { data, error } = await supabase.auth.signUp({
+          email: authEmail.trim(),
+          password: authPassword,
+        });
+        if (error) throw error;
+        if (!data.session) {
+          Alert.alert('Check Your Email', 'Confirm your signup email, then sign in.');
+          setAuthMode('signin');
+        }
+      } else {
+        const { error } = await supabase.auth.signInWithPassword({
+          email: authEmail.trim(),
+          password: authPassword,
+        });
+        if (error) throw error;
+      }
+    } catch (err) {
+      Alert.alert('Authentication Error', err.message);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await supabase.auth.signOut();
+    setSession(null);
+  };
 
   const promptSaveCalendar = (icsBase64, bookingId) => {
     Alert.alert(
-      'Reservation Confirmed!',
+      'Confirmed!',
       'Would you like to add this event to your calendar now?',
       [
         { text: 'Later', style: 'cancel' },
@@ -115,25 +208,51 @@ export default function App() {
       await FileSystem.writeAsStringAsync(fileUri, icsBase64, {
         encoding: FileSystem.EncodingType.Base64,
       });
-
       const canShare = await Sharing.isAvailableAsync();
       if (canShare) {
         await Sharing.shareAsync(fileUri, {
           mimeType: 'text/calendar',
-          dialogTitle: 'Add Reservation to Calendar',
+          dialogTitle: 'Add Event to Calendar',
           UTI: 'com.apple.ical.ics',
         });
-      } else {
-        Alert.alert('Saved', `Calendar file saved to ${fileUri}`);
       }
     } catch (err) {
       Alert.alert('Calendar Error', 'Could not open the .ics calendar invite.');
     }
   };
 
+  const startFoundingCheckout = async () => {
+    if (!session?.access_token) return;
+    try {
+      const res = await fetch(`${BACKEND_URL}/billing/founding-checkout`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ user_email: session.user?.email || '' }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Checkout failed');
+      if (data.checkout_url) {
+        await Linking.openURL(data.checkout_url);
+      }
+    } catch (err) {
+      Alert.alert('Checkout Error', err.message);
+    }
+  };
+
   const submitBooking = async () => {
-    if (!userName || !userPhone || !venueName || !venuePhone) {
-      Alert.alert('Missing Info', 'Please enter your name, phone, venue name, and venue phone.');
+    if (!userName || !userPhone || !venueName) {
+      Alert.alert('Missing Info', 'Please enter your name, phone, and venue/clinic/event name.');
+      return;
+    }
+    if (channel === 'voice' && !venuePhone) {
+      Alert.alert('Missing Phone', 'Please enter the venue, clinic, or box office phone number.');
+      return;
+    }
+    if (channel === 'web' && !targetUrl) {
+      Alert.alert('Missing URL', 'Please enter the booking or ticket URL for Web Sniping.');
       return;
     }
 
@@ -142,39 +261,42 @@ export default function App() {
       const payload = {
         user_name: userName,
         user_phone: userPhone,
-        user_email: userEmail || 'guest@example.com',
+        user_email: session?.user?.email || 'guest@example.com',
         expo_push_token: expoPushToken || 'ExponentPushToken[TEST_DEVICE]',
         booking_type: bookingType,
+        channel,
         venue_name: venueName,
         venue_phone: venuePhone,
+        target_url: targetUrl,
+        portal_username: portalUsername,
+        portal_password: portalPassword,
         target_date: targetDate,
         preferred_time: preferredTime,
         fallback_window: fallbackWindow,
-        party_size: parseInt(partySize, 10) || 2,
+        party_size: parseInt(partySize, 10) || 1,
+        extra_details: extraDetails,
         trigger_at: triggerAt.trim() ? triggerAt.trim() : null,
       };
 
       const res = await fetch(`${BACKEND_URL}/bookings`, {
         method: 'POST',
-        headers: authHeaders,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
         body: JSON.stringify(payload),
       });
 
       const rawText = await res.text();
-      let json = {};
-      try {
-        json = rawText ? JSON.parse(rawText) : {};
-      } catch (e) {
-        throw new Error(`Server returned HTTP ${res.status}: check that your Railway URL is reachable.`);
-      }
+      const json = rawText ? JSON.parse(rawText) : {};
       if (!res.ok) throw new Error(json.detail || `HTTP ${res.status} error`);
 
-      await fetchBookings();
+      await fetchBookings(session);
       Alert.alert(
         'Concierge Dispatched',
-        triggerAt
-          ? `Scheduled call for ${triggerAt}. Watch "My Bookings" below for live updates.`
-          : `Calling ${venueName} now! Watch "My Bookings" below for live updates.`
+        channel === 'web'
+          ? `Web sniper queued for ${venueName}. Watch "My Private Bookings" below.`
+          : `Voice AI calling ${venueName}. Watch "My Private Bookings" below.`
       );
     } catch (error) {
       Alert.alert('Request Error', error.message);
@@ -183,11 +305,44 @@ export default function App() {
     }
   };
 
+  const getVenueLabel = () => {
+    if (bookingType === 'doctor appointment') return 'Doctor / Clinic / Hospital Name';
+    if (bookingType === 'fitness class') return 'Fitness Studio / Gym Name';
+    if (bookingType === 'event tickets') return 'Event / Concert / Team / Venue Name';
+    if (bookingType === 'golf tee time') return 'Golf Course Name';
+    return 'Restaurant Name';
+  };
+
+  const getVenuePlaceholder = () => {
+    if (bookingType === 'doctor appointment') return 'e.g., Northwestern Primary Care, Rush Dental';
+    if (bookingType === 'fitness class') return "e.g., Barry's River North, Solidcore, SoulCycle";
+    if (bookingType === 'event tickets') return 'e.g., United Center, Chicago Theatre, Salt Shed';
+    if (bookingType === 'golf tee time') return 'e.g., Sydney R. Marovitz, Jackson Park';
+    return 'e.g., Monteverde, Rose Mary, Bavetteâ€™s';
+  };
+
+  const getQuantityLabel = () => {
+    if (bookingType === 'event tickets') return 'Ticket Qty';
+    if (bookingType === 'fitness class') return 'Class Spots';
+    if (bookingType === 'doctor appointment') return 'Patients';
+    if (bookingType === 'golf tee time') return 'Golfers';
+    return 'Party Size';
+  };
+
+  const getExtraPlaceholder = () => {
+    if (bookingType === 'doctor appointment') return 'DOB (MM/DD/YYYY), Insurance Carrier, Reason for Visit';
+    if (bookingType === 'fitness class') return 'Class name, Instructor, Bike/Mat # preference';
+    if (bookingType === 'event tickets') return 'Presale code, Section/Floor tier, Max price/ticket';
+    if (bookingType === 'golf tee time') return 'Walking or Riding Cart, 9 or 18 holes';
+    return 'Seating preference (Main Dining, Patio, Bar)';
+  };
+
   const getStatusBadgeStyle = (status) => {
     switch (status) {
       case 'confirmed':
         return { bg: '#DCFCE7', text: '#166534' };
       case 'calling':
+      case 'sniping_web':
       case 'retrying':
       case 'scheduled':
         return { bg: '#FEF9C3', text: '#854D0E' };
@@ -196,41 +351,168 @@ export default function App() {
     }
   };
 
+  if (authLoading) {
+    return (
+      <View style={styles.centered}>
+        <ActivityIndicator size="large" color="#0F172A" />
+      </View>
+    );
+  }
+
+  if (!session) {
+    return (
+      <ScrollView contentContainerStyle={styles.authContainer}>
+        <Text style={styles.header}>AI Concierge</Text>
+        <Text style={styles.subHeader}>Founding Member Portal â€¢ Dining, Golf, Classes, Doctors & Tickets</Text>
+
+        <View style={styles.authCard}>
+          <Text style={styles.authTitle}>
+            {authMode === 'signin' ? 'Sign In to Your Account' : 'Create Founding Member Account'}
+          </Text>
+
+          <Text style={styles.label}>Email</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="you@example.com"
+            value={authEmail}
+            onChangeText={setAuthEmail}
+            keyboardType="email-address"
+            autoCapitalize="none"
+          />
+
+          <Text style={styles.label}>Password</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="Minimum 6 characters"
+            value={authPassword}
+            onChangeText={setAuthPassword}
+            secureTextEntry
+          />
+
+          <TouchableOpacity
+            style={[styles.submitBtn, authBusy && { opacity: 0.6 }]}
+            onPress={handleAuthSubmit}
+            disabled={authBusy}
+          >
+            <Text style={styles.submitText}>
+              {authBusy ? 'Please wait...' : authMode === 'signin' ? 'Sign In' : 'Create Account'}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={() => setAuthMode(authMode === 'signin' ? 'signup' : 'signin')}
+            style={styles.switchAuthBtn}
+          >
+            <Text style={styles.switchAuthText}>
+              {authMode === 'signin'
+                ? "Don't have an account? Sign Up"
+                : 'Already have an account? Sign In'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </ScrollView>
+    );
+  }
+
   return (
     <ScrollView contentContainerStyle={styles.container}>
-      <Text style={styles.header}>AI Concierge</Text>
-      <Text style={styles.subHeader}>Automated Tee Times & Dinner Reservations</Text>
+      <View style={styles.headerRow}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.header}>AI Concierge</Text>
+          <Text style={styles.subHeader}>{session.user?.email}</Text>
+        </View>
+        <TouchableOpacity style={styles.vipBtn} onPress={startFoundingCheckout}>
+          <Text style={styles.vipBtnText}>Founding $99/yr</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.logoutBtn} onPress={handleSignOut}>
+          <Text style={styles.logoutText}>Out</Text>
+        </TouchableOpacity>
+      </View>
+
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.catScroll}>
+        <View style={styles.toggleRow}>
+          {CATEGORIES.map((cat) => (
+            <TouchableOpacity
+              key={cat.id}
+              style={[styles.toggleBtn, bookingType === cat.id && styles.toggleBtnActive]}
+              onPress={() => handleSelectCategory(cat.id)}
+            >
+              <Text style={[styles.toggleText, bookingType === cat.id && styles.toggleTextActive]}>
+                {cat.label}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+      </ScrollView>
 
       <View style={styles.toggleRow}>
-        {['dinner reservation', 'golf tee time'].map((type) => (
+        {[
+          { id: 'voice', label: 'VOICE AI CALL' },
+          { id: 'web', label: 'WEB PORTAL SNIPE' },
+        ].map((ch) => (
           <TouchableOpacity
-            key={type}
-            style={[styles.toggleBtn, bookingType === type && styles.toggleBtnActive]}
-            onPress={() => setBookingType(type)}
+            key={ch.id}
+            style={[styles.channelBtn, channel === ch.id && styles.channelBtnActive]}
+            onPress={() => setChannel(ch.id)}
           >
-            <Text style={[styles.toggleText, bookingType === type && styles.toggleTextActive]}>
-              {type.toUpperCase()}
+            <Text style={[styles.toggleText, channel === ch.id && styles.toggleTextActive]}>
+              {ch.label}
             </Text>
           </TouchableOpacity>
         ))}
       </View>
 
-      <Text style={styles.label}>Venue Name</Text>
+      <Text style={styles.label}>{getVenueLabel()}</Text>
       <TextInput
         style={styles.input}
-        placeholder="e.g., Monteverde or Sydney Marovitz"
+        placeholder={getVenuePlaceholder()}
         value={venueName}
         onChangeText={setVenueName}
       />
 
-      <Text style={styles.label}>Venue Phone (E.164 format)</Text>
-      <TextInput
-        style={styles.input}
-        placeholder="+13134505955"
-        value={venuePhone}
-        onChangeText={setVenuePhone}
-        keyboardType="phone-pad"
-      />
+      {channel === 'voice' ? (
+        <>
+          <Text style={styles.label}>Phone Number (E.164 format)</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="+13134505955"
+            value={venuePhone}
+            onChangeText={setVenuePhone}
+            keyboardType="phone-pad"
+          />
+        </>
+      ) : (
+        <>
+          <Text style={styles.label}>Booking / Ticket Portal URL</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="https://resy.com/... or https://ticketmaster.com/..."
+            value={targetUrl}
+            onChangeText={setTargetUrl}
+            autoCapitalize="none"
+          />
+          <View style={styles.row}>
+            <View style={styles.half}>
+              <Text style={styles.label}>Portal Email / Login</Text>
+              <TextInput
+                style={styles.input}
+                value={portalUsername}
+                onChangeText={setPortalUsername}
+                autoCapitalize="none"
+              />
+            </View>
+            <View style={styles.half}>
+              <Text style={styles.label}>Portal Password</Text>
+              <TextInput
+                style={styles.input}
+                value={portalPassword}
+                onChangeText={setPortalPassword}
+                secureTextEntry
+              />
+            </View>
+          </View>
+        </>
+      )}
 
       <View style={styles.row}>
         <View style={styles.half}>
@@ -238,7 +520,7 @@ export default function App() {
           <TextInput style={styles.input} value={targetDate} onChangeText={setTargetDate} />
         </View>
         <View style={styles.half}>
-          <Text style={styles.label}>Party Size</Text>
+          <Text style={styles.label}>{getQuantityLabel()}</Text>
           <TextInput
             style={styles.input}
             value={partySize}
@@ -263,7 +545,15 @@ export default function App() {
         </View>
       </View>
 
-      <Text style={styles.label}>Schedule Exact Call Time (Optional ISO, blank = Now)</Text>
+      <Text style={styles.label}>Special Instructions / Presale / Intake Details</Text>
+      <TextInput
+        style={styles.input}
+        placeholder={getExtraPlaceholder()}
+        value={extraDetails}
+        onChangeText={setExtraDetails}
+      />
+
+      <Text style={styles.label}>Exact Drop Timestamp (Optional ISO, blank = Now)</Text>
       <TextInput
         style={styles.input}
         placeholder="2026-12-12T06:59:58"
@@ -271,7 +561,7 @@ export default function App() {
         onChangeText={setTriggerAt}
       />
 
-      <Text style={styles.sectionTitle}>Your Contact Info (Used on Call)</Text>
+      <Text style={styles.sectionTitle}>Your Contact Info (Used on Booking)</Text>
       <TextInput
         style={styles.input}
         placeholder="Full Name (e.g., Mr. Fox)"
@@ -285,14 +575,6 @@ export default function App() {
         onChangeText={setUserPhone}
         keyboardType="phone-pad"
       />
-      <TextInput
-        style={styles.input}
-        placeholder="Email for Confirmations"
-        value={userEmail}
-        onChangeText={setUserEmail}
-        keyboardType="email-address"
-        autoCapitalize="none"
-      />
 
       <TouchableOpacity
         style={[styles.submitBtn, submitting && { opacity: 0.6 }]}
@@ -300,19 +582,23 @@ export default function App() {
         disabled={submitting}
       >
         <Text style={styles.submitText}>
-          {submitting ? 'Dispatching...' : 'Book via Voice AI Concierge'}
+          {submitting
+            ? 'Dispatching...'
+            : channel === 'web'
+            ? 'Launch Web Sniper'
+            : 'Book via Voice AI Concierge'}
         </Text>
       </TouchableOpacity>
 
       <View style={styles.bookingsHeaderRow}>
-        <Text style={styles.sectionTitle}>My Bookings (Live Status)</Text>
-        <TouchableOpacity onPress={fetchBookings}>
+        <Text style={styles.sectionTitle}>My Private Bookings</Text>
+        <TouchableOpacity onPress={() => fetchBookings(session)}>
           <Text style={styles.refreshLink}>Refresh</Text>
         </TouchableOpacity>
       </View>
 
       {bookings.length === 0 ? (
-        <Text style={styles.emptyText}>No bookings dispatched yet.</Text>
+        <Text style={styles.emptyText}>No bookings yet for your account.</Text>
       ) : (
         bookings.map((item) => {
           const badge = getStatusBadgeStyle(item.status);
@@ -327,7 +613,7 @@ export default function App() {
                 </View>
               </View>
               <Text style={styles.cardDetail}>
-                {item.booking_type.toUpperCase()} â€¢ {item.party_size} ppl â€¢ {item.target_date}
+                {item.booking_type.toUpperCase()} ({(item.channel || 'voice').toUpperCase()}) â€¢ {item.target_date}
               </Text>
               <Text style={styles.cardDetail}>
                 Time: {item.booked_time ? `${item.booked_time} (Confirmed)` : `${item.preferred_time} (Requested)`}
@@ -354,27 +640,20 @@ export default function App() {
 }
 
 async function registerForPushNotificationsAsync() {
-  if (!Device.isDevice) {
-    return null;
-  }
-
+  if (!Device.isDevice) return null;
   const { status: existingStatus } = await Notifications.getPermissionsAsync();
   let finalStatus = existingStatus;
   if (existingStatus !== 'granted') {
     const { status } = await Notifications.requestPermissionsAsync();
     finalStatus = status;
   }
-  if (finalStatus !== 'granted') {
-    return null;
-  }
-
+  if (finalStatus !== 'granted') return null;
   if (Platform.OS === 'android') {
     await Notifications.setNotificationChannelAsync('default', {
       name: 'default',
       importance: Notifications.AndroidImportance.MAX,
     });
   }
-
   try {
     const tokenData = await Notifications.getExpoPushTokenAsync();
     return tokenData.data;
@@ -384,13 +663,32 @@ async function registerForPushNotificationsAsync() {
 }
 
 const styles = StyleSheet.create({
+  centered: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#F8FAFC' },
+  authContainer: { padding: 24, paddingTop: 90, backgroundColor: '#F8FAFC', flexGrow: 1 },
+  authCard: {
+    backgroundColor: '#FFF',
+    borderRadius: 14,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    marginTop: 20,
+  },
+  authTitle: { fontSize: 18, fontWeight: '700', color: '#0F172A', marginBottom: 16 },
+  switchAuthBtn: { marginTop: 14, alignItems: 'center' },
+  switchAuthText: { fontSize: 14, color: '#2563EB', fontWeight: '600' },
   container: { padding: 20, paddingTop: 55, paddingBottom: 60, backgroundColor: '#F8FAFC', flexGrow: 1 },
-  header: { fontSize: 28, fontWeight: '800', color: '#0F172A' },
-  subHeader: { fontSize: 14, color: '#475569', marginBottom: 20 },
+  headerRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 18, gap: 8 },
+  header: { fontSize: 24, fontWeight: '800', color: '#0F172A' },
+  subHeader: { fontSize: 12, color: '#475569' },
+  vipBtn: { backgroundColor: '#D97706', paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8 },
+  vipBtnText: { color: '#FFF', fontSize: 11, fontWeight: '800' },
+  logoutBtn: { backgroundColor: '#E2E8F0', paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8 },
+  logoutText: { color: '#0F172A', fontSize: 11, fontWeight: '700' },
   sectionTitle: { fontSize: 16, fontWeight: '700', color: '#0F172A', marginTop: 15, marginBottom: 8 },
-  toggleRow: { flexDirection: 'row', gap: 10, marginBottom: 15 },
+  catScroll: { marginBottom: 10 },
+  toggleRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
   toggleBtn: {
-    flex: 1,
+    paddingHorizontal: 14,
     paddingVertical: 10,
     borderRadius: 8,
     borderWidth: 1,
@@ -399,7 +697,17 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFF',
   },
   toggleBtnActive: { backgroundColor: '#0F172A', borderColor: '#0F172A' },
-  toggleText: { fontSize: 12, fontWeight: '700', color: '#334155' },
+  channelBtn: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    alignItems: 'center',
+    backgroundColor: '#F1F5F9',
+  },
+  channelBtnActive: { backgroundColor: '#2563EB', borderColor: '#2563EB' },
+  toggleText: { fontSize: 11, fontWeight: '700', color: '#334155' },
   toggleTextActive: { color: '#FFF' },
   label: { fontSize: 12, fontWeight: '600', color: '#334155', marginBottom: 4 },
   input: {
@@ -422,12 +730,7 @@ const styles = StyleSheet.create({
     marginBottom: 20,
   },
   submitText: { color: '#FFF', fontSize: 16, fontWeight: '700' },
-  bookingsHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: 10,
-  },
+  bookingsHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 },
   refreshLink: { fontSize: 14, fontWeight: '600', color: '#2563EB' },
   emptyText: { fontSize: 14, color: '#64748B', fontStyle: 'italic', marginBottom: 20 },
   card: {

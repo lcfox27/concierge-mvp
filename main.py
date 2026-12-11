@@ -97,23 +97,19 @@ class BookingRequest(BaseModel):
     user_email: str
     expo_push_token: str
     booking_type: str
+    channel: str = "voice"
     venue_name: str
-    venue_phone: str
+    venue_phone: Optional[str] = ""
+    target_url: Optional[str] = ""
+    portal_username: Optional[str] = ""
+    portal_password: Optional[str] = ""
     target_date: str
     preferred_time: str
     fallback_window: str
-    party_size: int
+    party_size: int = 1
+    extra_details: Optional[str] = ""
     trigger_at: Optional[datetime] = None
-    id: str
-    category: BookingCategory
-    target_name: str               # e.g., "Barry's Bootcamp", "Dr. Smith", "Bavette's"
-    target_url: Optional[str] = None
-    target_phone: Optional[str] = None
-    execute_at: datetime           # Exact drop/opening time for APScheduler
-    preferred_time_start: str      # e.g., "07:00" or "18:30"
-    preferred_time_end: str
-    user_contact: Dict[str, str]   # {"name": "...", "email": "...", "phone": "..."}
-    metadata: Dict[str, Any] = Field(default_factory=dict)
+
 
 
 @app.on_event("startup")
