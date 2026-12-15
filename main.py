@@ -1,16 +1,18 @@
 import os
+import json
 import uuid
 import hmac
 import base64
-from datetime import datetime, timedelta
+import asyncio
+from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, Any
+from enum import Enum
+
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Depends, Header
+from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
-from enum import Enum
-from pydantic import BaseModel, Field 
-from typing import Optional, Dict, Any
-from datetime import datetime
+from pydantic import BaseModel
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from ics import Calendar, Event
 from dotenv import load_dotenv
@@ -18,7 +20,7 @@ from supabase import create_client, Client
 
 load_dotenv()
 
-app = FastAPI(title="Concierge Voice AI Backend")
+app = FastAPI(title="Concierge Voice & Web AI Backend")
 
 app.add_middleware(
     CORSMiddleware,
@@ -28,10 +30,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-scheduler = AsyncIOScheduler()
+scheduler = AsyncIOScheduler(timezone=timezone.utc)
 
-VAPI_API_KEY = os.getenv("VAPI_API_KEY", "your_vapi_private_key")
-VAPI_PHONE_NUMBER_ID = os.getenv("VAPI_PHONE_NUMBER_ID", "your_vapi_phone_id")
+VAPI_API_KEY = os.getenv("VAPI_API_KEY", "")
+VAPI_PHONE_NUMBER_ID = os.getenv("VAPI_PHONE_NUMBER_ID", "")
 NGROK_BASE_URL = os.getenv("NGROK_BASE_URL", "https://your-domain.up.railway.app").rstrip("/")
 APP_API_KEY = os.getenv("APP_API_KEY", "")
 VAPI_WEBHOOK_SECRET = os.getenv("VAPI_WEBHOOK_SECRET", "")
@@ -48,28 +50,69 @@ BOOKINGS: Dict[str, Dict[str, Any]] = {}
 CALL_TO_BOOKING: Dict[str, str] = {}
 
 
-def db_save_booking(record: Dict[str, Any]):
+# ---------------------------------------------------------------------------
+# Timezone & Database Helpers (Non-Blocking)
+# ---------------------------------------------------------------------------
+
+def to_utc(dt_val: Any) -> Optional[datetime]:
+    if not dt_val:
+        return None
+    if isinstance(dt_val, str):
+        dt = datetime.fromisoformat(dt_val.replace("Z", "+00:00"))
+    elif isinstance(dt_val, datetime):
+        dt = dt_val
+    else:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+async def db_save_booking(record: Dict[str, Any]):
     BOOKINGS[record["id"]] = record
     if supabase:
         row = {k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in record.items()}
-        supabase.table("bookings").upsert(row).execute()
+        await asyncio.to_thread(lambda: supabase.table("bookings").upsert(row).execute())
 
 
-def db_get_booking(booking_id: str) -> Optional[Dict[str, Any]]:
+async def db_get_booking(booking_id: str) -> Optional[Dict[str, Any]]:
     if supabase:
-        res = supabase.table("bookings").select("*").eq("id", booking_id).execute()
+        res = await asyncio.to_thread(
+            lambda: supabase.table("bookings").select("*").eq("id", booking_id).execute()
+        )
         if res.data:
             BOOKINGS[booking_id] = res.data[0]
             return res.data[0]
     return BOOKINGS.get(booking_id)
 
 
-def db_list_bookings():
+async def db_get_booking_by_call_id(call_id: str) -> Optional[Dict[str, Any]]:
+    if call_id in CALL_TO_BOOKING:
+        return await db_get_booking(CALL_TO_BOOKING[call_id])
     if supabase:
-        res = supabase.table("bookings").select("*").order("created_at", desc=True).limit(50).execute()
+        res = await asyncio.to_thread(
+            lambda: supabase.table("bookings").select("*").eq("vapi_call_id", call_id).execute()
+        )
+        if res.data:
+            booking = res.data[0]
+            BOOKINGS[booking["id"]] = booking
+            CALL_TO_BOOKING[call_id] = booking["id"]
+            return booking
+    return None
+
+
+async def db_list_bookings():
+    if supabase:
+        res = await asyncio.to_thread(
+            lambda: supabase.table("bookings").select("*").order("created_at", desc=True).limit(50).execute()
+        )
         return res.data or []
     return sorted(BOOKINGS.values(), key=lambda x: x.get("created_at", ""), reverse=True)
 
+
+# ---------------------------------------------------------------------------
+# Security & Schemas
+# ---------------------------------------------------------------------------
 
 def verify_app_api_key(x_api_key: Optional[str] = Header(default=None)):
     if not APP_API_KEY:
@@ -84,6 +127,7 @@ def verify_vapi_webhook_secret(x_vapi_secret: Optional[str] = Header(default=Non
     if not x_vapi_secret or not hmac.compare_digest(x_vapi_secret, VAPI_WEBHOOK_SECRET):
         raise HTTPException(status_code=401, detail="Unauthorized webhook request")
 
+
 class BookingCategory(str, Enum):
     RESERVATION = "reservation"
     TEE_TIME = "tee_time"
@@ -91,13 +135,19 @@ class BookingCategory(str, Enum):
     DOCTOR_APPT = "doctor_appt"
     TICKETS = "tickets"
 
+
+class BookingChannel(str, Enum):
+    VOICE = "voice"
+    WEB = "web"
+
+
 class BookingRequest(BaseModel):
     user_name: str
     user_phone: str
     user_email: str
     expo_push_token: str
     booking_type: str
-    channel: str = "voice"
+    channel: BookingChannel = BookingChannel.VOICE
     venue_name: str
     venue_phone: Optional[str] = ""
     target_url: Optional[str] = ""
@@ -111,19 +161,51 @@ class BookingRequest(BaseModel):
     trigger_at: Optional[datetime] = None
 
 
+# ---------------------------------------------------------------------------
+# Startup & Unified Dispatcher
+# ---------------------------------------------------------------------------
+
+def schedule_booking_job(booking_id: str, run_time_utc: datetime):
+    scheduler.add_job(
+        execute_booking,
+        "date",
+        run_date=run_time_utc,
+        args=[booking_id],
+        id=f"booking_{booking_id}",
+        replace_existing=True,
+    )
+
 
 @app.on_event("startup")
 async def startup_event():
     scheduler.start()
     if supabase:
-        res = supabase.table("bookings").select("*").eq("status", "scheduled").execute()
+        res = await asyncio.to_thread(
+            lambda: supabase.table("bookings").select("*").eq("status", "scheduled").execute()
+        )
+        now_utc = datetime.now(timezone.utc)
         for row in res.data or []:
             BOOKINGS[row["id"]] = row
-            if row.get("trigger_at"):
-                run_time = datetime.fromisoformat(row["trigger_at"]).replace(tzinfo=None)
-                if run_time > datetime.now():
-                    scheduler.add_job(trigger_vapi_call, "date", run_date=run_time, args=[row["id"]])
+            run_time = to_utc(row.get("trigger_at"))
+            if run_time and run_time > now_utc:
+                schedule_booking_job(row["id"], run_time)
 
+
+async def execute_booking(booking_id: str):
+    booking = await db_get_booking(booking_id)
+    if not booking or booking.get("status") == "cancelled":
+        return
+
+    channel = (booking.get("channel") or "voice").lower()
+    if channel == "web":
+        await trigger_web_booking(booking_id)
+    else:
+        await trigger_vapi_call(booking_id)
+
+
+# ---------------------------------------------------------------------------
+# Channel 1: Vapi Outbound Voice Agent
+# ---------------------------------------------------------------------------
 
 def build_category_rules(booking: Dict[str, Any]) -> str:
     btype = booking["booking_type"].lower()
@@ -189,6 +271,7 @@ def build_vapi_payload(booking: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "phoneNumberId": VAPI_PHONE_NUMBER_ID,
         "customer": {"number": booking["venue_phone"]},
+        "metadata": {"booking_id": booking["id"]},
         "assistant": {
             "name": "Concierge Booking Agent",
             "model": {
@@ -234,13 +317,19 @@ def build_vapi_payload(booking: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def trigger_vapi_call(booking_id: str):
-    booking = db_get_booking(booking_id)
-    if not booking:
+    booking = await db_get_booking(booking_id)
+    if not booking or booking.get("status") == "cancelled":
+        return
+
+    if not booking.get("venue_phone"):
+        booking["status"] = "error"
+        booking["notes"] = "Missing venue_phone for voice booking."
+        await db_save_booking(booking)
         return
 
     booking["attempts"] = (booking.get("attempts") or 0) + 1
     booking["status"] = "calling"
-    db_save_booking(booking)
+    await db_save_booking(booking)
     payload = build_vapi_payload(booking)
 
     async with httpx.AsyncClient(timeout=15.0) as client:
@@ -252,16 +341,100 @@ async def trigger_vapi_call(booking_id: str):
         if resp.status_code >= 400:
             booking["status"] = "error"
             booking["notes"] = f"Vapi API error: {resp.text}"
-            db_save_booking(booking)
+            await db_save_booking(booking)
             return
 
         data = resp.json()
         call_id = data.get("id")
         if call_id:
             CALL_TO_BOOKING[call_id] = booking_id
+            booking["vapi_call_id"] = call_id
+            await db_save_booking(booking)
 
 
-def generate_ics_base64(booking: Dict[str, Any], booked_time: str) -> str:
+# ---------------------------------------------------------------------------
+# Channel 2: Playwright Web Booking Worker
+# ---------------------------------------------------------------------------
+
+async def run_playwright_booking(booking: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Headless Playwright runner for web portals / reservation forms.
+    Extend site-specific handlers (e.g. Resy, OpenTable, ForeUP, Mindbody) by domain.
+    """
+    try:
+        from playwright.async_api import async_playwright
+    except ImportError:
+        return {
+            "status": "error",
+            "notes": "Playwright is not installed on the server. Run `pip install playwright && playwright install chromium`.",
+        }
+
+    target_url = (booking.get("target_url") or "").strip()
+    if not target_url:
+        return {"status": "error", "notes": "Missing target_url for web booking."}
+
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True)
+        context = await browser.new_context(
+            user_agent=(
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+            )
+        )
+        page = await context.new_page()
+        try:
+            await page.goto(target_url, wait_until="domcontentloaded", timeout=25000)
+
+            if booking.get("portal_username") and booking.get("portal_password"):
+                user_input = page.locator('input[type="email"], input[name*="user" i], input[name*="email" i]').first
+                pass_input = page.locator('input[type="password"]').first
+                if await user_input.count() > 0 and await pass_input.count() > 0:
+                    await user_input.fill(booking["portal_username"])
+                    await pass_input.fill(booking["portal_password"])
+                    await pass_input.press("Enter")
+                    await page.wait_for_timeout(2500)
+
+            name_field = page.locator('input[name*="name" i], input[placeholder*="name" i]').first
+            email_field = page.locator('input[type="email"], input[name*="email" i]').first
+            phone_field = page.locator('input[type="tel"], input[name*="phone" i]').first
+
+            if await name_field.count() > 0:
+                await name_field.fill(booking["user_name"])
+            if await email_field.count() > 0:
+                await email_field.fill(booking["user_email"])
+            if await phone_field.count() > 0:
+                await phone_field.fill(booking["user_phone"])
+
+            page_title = await page.title()
+            return {
+                "status": "completed_unconfirmed",
+                "notes": f"Loaded '{page_title}' and pre-filled guest fields. Add site-specific selector adapter for auto-submit.",
+            }
+        except Exception as exc:
+            return {"status": "error", "notes": f"Playwright error: {str(exc)}"}
+        finally:
+            await browser.close()
+
+
+async def trigger_web_booking(booking_id: str):
+    booking = await db_get_booking(booking_id)
+    if not booking or booking.get("status") == "cancelled":
+        return
+
+    booking["attempts"] = (booking.get("attempts") or 0) + 1
+    booking["status"] = "running_web"
+    await db_save_booking(booking)
+
+    outcome = await run_playwright_booking(booking)
+    booking.update(outcome)
+    await finalize_booking_outcome(booking)
+
+
+# ---------------------------------------------------------------------------
+# Outcome Finalization, ICS Generation & Push Notifications
+# ---------------------------------------------------------------------------
+
+def generate_ics_bytes(booking: Dict[str, Any], booked_time: str) -> bytes:
     cal = Calendar()
     event = Event()
     event.name = f"{booking['booking_type'].title()}: {booking['venue_name']} ({booking['party_size']} ppl)"
@@ -277,7 +450,7 @@ def generate_ics_base64(booking: Dict[str, Any], booked_time: str) -> str:
         f"Notes: {booking.get('notes', '')}"
     )
     cal.events.add(event)
-    return base64.b64encode(str(cal).encode("utf-8")).decode("utf-8")
+    return str(cal).encode("utf-8")
 
 
 async def send_expo_push(expo_token: str, title: str, body: str, extra_data: Dict[str, Any]):
@@ -294,48 +467,125 @@ async def send_expo_push(expo_token: str, title: str, body: str, extra_data: Dic
         await client.post("https://exp.host/--/api/v2/push/send", json=message)
 
 
+async def finalize_booking_outcome(booking: Dict[str, Any]):
+    booking_id = booking["id"]
+    if booking["status"] == "confirmed":
+        booked_t = booking.get("booked_time") or booking["preferred_time"]
+        booking["booked_time"] = booked_t
+        ics_b64 = base64.b64encode(generate_ics_bytes(booking, booked_t)).decode("utf-8")
+        booking["ics_base64"] = ics_b64
+        await db_save_booking(booking)
+        await send_expo_push(
+            booking["expo_push_token"],
+            title=f"Booked: {booking['venue_name']}",
+            body=f"Confirmed for {booking['party_size']} on {booking['target_date']} at {booked_t}.",
+            extra_data={"booking_id": booking_id, "ics_base64": ics_b64},
+        )
+    else:
+        await db_save_booking(booking)
+        await send_expo_push(
+            booking["expo_push_token"],
+            title=f"Update: {booking['venue_name']}",
+            body=booking.get("notes") or f"Could not secure slot ({booking['status']}).",
+            extra_data={"booking_id": booking_id},
+        )
+
+
+# ---------------------------------------------------------------------------
+# API Endpoints (Mobile App + Webhooks)
+# ---------------------------------------------------------------------------
+
 @app.get("/health")
 async def health_check():
-    return {"status": "ok", "database": "supabase" if supabase else "in-memory"}
+    return {
+        "status": "ok",
+        "database": "supabase" if supabase else "in-memory",
+        "scheduled_jobs": len(scheduler.get_jobs()),
+    }
 
 
 @app.post("/bookings", dependencies=[Depends(verify_app_api_key)])
 async def create_booking(req: BookingRequest):
     booking_id = str(uuid.uuid4())
     record = req.model_dump()
-    if record.get("trigger_at") and isinstance(record["trigger_at"], datetime):
-        record["trigger_at"] = record["trigger_at"].isoformat()
+    record["channel"] = req.channel.value
+
+    trigger_utc = to_utc(req.trigger_at)
+    if trigger_utc:
+        record["trigger_at"] = trigger_utc.isoformat()
+
     record.update({
         "id": booking_id,
         "status": "scheduled",
         "attempts": 0,
-        "created_at": datetime.now().isoformat(),
+        "created_at": datetime.now(timezone.utc).isoformat(),
     })
-    db_save_booking(record)
+    await db_save_booking(record)
 
-    if req.trigger_at:
-        run_time = req.trigger_at.replace(tzinfo=None)
-        if run_time > datetime.now():
-            scheduler.add_job(trigger_vapi_call, "date", run_date=run_time, args=[booking_id])
-        else:
-            await trigger_vapi_call(booking_id)
+    if trigger_utc and trigger_utc > datetime.now(timezone.utc):
+        schedule_booking_job(booking_id, trigger_utc)
     else:
-        await trigger_vapi_call(booking_id)
+        await execute_booking(booking_id)
 
     return {"booking_id": booking_id, "status": record["status"]}
 
 
 @app.get("/bookings", dependencies=[Depends(verify_app_api_key)])
 async def list_bookings():
-    return db_list_bookings()
+    return await db_list_bookings()
 
 
 @app.get("/bookings/{booking_id}", dependencies=[Depends(verify_app_api_key)])
 async def get_booking(booking_id: str):
-    booking = db_get_booking(booking_id)
+    booking = await db_get_booking(booking_id)
     if not booking:
         raise HTTPException(status_code=404, detail="Booking not found")
     return booking
+
+
+@app.post("/bookings/{booking_id}/cancel", dependencies=[Depends(verify_app_api_key)])
+async def cancel_booking(booking_id: str):
+    booking = await db_get_booking(booking_id)
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+
+    job_id = f"booking_{booking_id}"
+    if scheduler.get_job(job_id):
+        scheduler.remove_job(job_id)
+
+    booking["status"] = "cancelled"
+    booking["notes"] = "Cancelled by user."
+    await db_save_booking(booking)
+    return {"booking_id": booking_id, "status": "cancelled"}
+
+
+@app.post("/bookings/{booking_id}/retry", dependencies=[Depends(verify_app_api_key)])
+async def retry_booking(booking_id: str):
+    booking = await db_get_booking(booking_id)
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+
+    booking["status"] = "scheduled"
+    booking["notes"] = ""
+    await db_save_booking(booking)
+    await execute_booking(booking_id)
+    return {"booking_id": booking_id, "status": booking["status"]}
+
+
+@app.get("/bookings/{booking_id}/calendar.ics", dependencies=[Depends(verify_app_api_key)])
+async def download_booking_ics(booking_id: str):
+    booking = await db_get_booking(booking_id)
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+
+    booked_t = booking.get("booked_time") or booking["preferred_time"]
+    ics_bytes = generate_ics_bytes(booking, booked_t)
+    filename = f"booking-{booking_id[:8]}.ics"
+    return Response(
+        content=ics_bytes,
+        media_type="text/calendar",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @app.post("/webhooks/vapi", dependencies=[Depends(verify_vapi_webhook_secret)])
@@ -343,42 +593,56 @@ async def vapi_webhook(request: Request):
     payload = await request.json()
     message = payload.get("message", {})
     msg_type = message.get("type")
-    call_id = message.get("call", {}).get("id")
-    booking_id = CALL_TO_BOOKING.get(call_id)
+    call_obj = message.get("call", {})
+    call_id = call_obj.get("id")
+
+    booking: Optional[Dict[str, Any]] = None
+    meta_booking_id = (call_obj.get("metadata") or {}).get("booking_id")
+    if meta_booking_id:
+        booking = await db_get_booking(meta_booking_id)
+    elif call_id:
+        booking = await db_get_booking_by_call_id(call_id)
 
     if msg_type == "tool-calls":
         results = []
-        for tool_call in message.get("toolCalls", []):
-            if tool_call.get("function", {}).get("name") == "record_booking_outcome":
-                args = tool_call["function"].get("arguments", {})
-                if booking_id:
-                    booking = db_get_booking(booking_id)
-                    if booking:
-                        booking.update(
-                            {
-                                "status": args.get("status", "failed"),
-                                "booked_time": args.get("booked_time"),
-                                "confirmation_number": args.get("confirmation_number"),
-                                "notes": args.get("notes"),
-                            }
-                        )
-                        db_save_booking(booking)
-                results.append({"toolCallId": tool_call["id"], "result": "Outcome logged successfully."})
+        tool_calls = message.get("toolCalls") or message.get("toolWithToolCallList") or []
+        for entry in tool_calls:
+            tool_call = entry.get("toolCall", entry)
+            fn = tool_call.get("function", {})
+            if fn.get("name") == "record_booking_outcome":
+                raw_args = fn.get("arguments", {})
+                if isinstance(raw_args, str):
+                    try:
+                        args = json.loads(raw_args)
+                    except json.JSONDecodeError:
+                        args = {}
+                else:
+                    args = raw_args or {}
+
+                if booking:
+                    booking.update({
+                        "status": args.get("status", "failed"),
+                        "booked_time": args.get("booked_time"),
+                        "confirmation_number": args.get("confirmation_number"),
+                        "notes": args.get("notes"),
+                    })
+                    await db_save_booking(booking)
+
+                results.append({
+                    "toolCallId": tool_call.get("id"),
+                    "result": "Outcome logged successfully.",
+                })
         return {"results": results}
 
-    if msg_type == "end-of-call-report" and booking_id:
-        booking = db_get_booking(booking_id)
-        if not booking:
-            return {"ok": True}
-
+    if msg_type == "end-of-call-report" and booking:
         ended_reason = message.get("endedReason", "")
         booking["transcript"] = message.get("transcript", "")
 
         if ended_reason in ["voicemail", "customer-busy", "no-answer"] and (booking.get("attempts") or 0) < 3:
             booking["status"] = "retrying"
-            db_save_booking(booking)
-            retry_time = datetime.now() + timedelta(seconds=20)
-            scheduler.add_job(trigger_vapi_call, "date", run_date=retry_time, args=[booking_id])
+            await db_save_booking(booking)
+            retry_time = datetime.now(timezone.utc) + timedelta(seconds=20)
+            schedule_booking_job(booking["id"], retry_time)
             return {"ok": True, "retrying": True}
 
         if booking["status"] == "calling":
@@ -386,25 +650,6 @@ async def vapi_webhook(request: Request):
             if not booking.get("notes"):
                 booking["notes"] = f"Call ended ({ended_reason or 'hangup'}) before a confirmation was logged."
 
-        if booking["status"] == "confirmed":
-            booked_t = booking.get("booked_time") or booking["preferred_time"]
-            booking["booked_time"] = booked_t
-            ics_b64 = generate_ics_base64(booking, booked_t)
-            booking["ics_base64"] = ics_b64
-            db_save_booking(booking)
-            await send_expo_push(
-                booking["expo_push_token"],
-                title=f"Booked: {booking['venue_name']}",
-                body=f"Confirmed for {booking['party_size']} on {booking['target_date']} at {booked_t}.",
-                extra_data={"booking_id": booking_id, "ics_base64": ics_b64},
-            )
-        else:
-            db_save_booking(booking)
-            await send_expo_push(
-                booking["expo_push_token"],
-                title=f"Update: {booking['venue_name']}",
-                body=booking.get("notes") or f"Could not secure slot ({booking['status']}).",
-                extra_data={"booking_id": booking_id},
-            )
+        await finalize_booking_outcome(booking)
 
     return {"ok": True}
