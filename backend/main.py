@@ -18,7 +18,7 @@ from ics import Calendar, Event
 from dotenv import load_dotenv
 from supabase import create_client, Client
 
-load_dotenv()
+load_dotenv(override=True)
 
 app = FastAPI(title="Concierge Voice & Web AI Backend")
 
