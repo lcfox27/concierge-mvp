@@ -166,6 +166,7 @@ export default function App() {
         const { data, error } = await supabase.auth.signUp({
           email: authEmail.trim(),
           password: authPassword,
+          options: { emailRedirectTo: 'conciergemvp://' },
         });
         if (error) throw error;
         if (!data.session) {
@@ -242,7 +243,7 @@ export default function App() {
     }
   };
 
-  const submitBooking = async () => {
+  const submitBooking = async (allowNoAlerts = false) => {
     if (!userName || !userPhone || !venueName) {
       Alert.alert('Missing Info', 'Please enter your name, phone, and venue/clinic/event name.');
       return;
@@ -256,13 +257,25 @@ export default function App() {
       return;
     }
 
+    if (!expoPushToken && !allowNoAlerts) {
+      Alert.alert(
+        'Alerts are off',
+        'We could not get a push token, so you will not be notified when the booking is confirmed. Enable notifications for Concierge in Settings, or continue and check "My Private Bookings" yourself.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Book without alerts', onPress: () => submitBooking(true) },
+        ]
+      );
+      return;
+    }
+
     setSubmitting(true);
     try {
       const payload = {
         user_name: userName,
         user_phone: userPhone,
         user_email: session?.user?.email || 'guest@example.com',
-        expo_push_token: expoPushToken || 'ExponentPushToken[TEST_DEVICE]',
+        expo_push_token: expoPushToken || '',
         booking_type: bookingType,
         channel,
         venue_name: venueName,
@@ -578,7 +591,7 @@ export default function App() {
 
       <TouchableOpacity
         style={[styles.submitBtn, submitting && { opacity: 0.6 }]}
-        onPress={submitBooking}
+        onPress={() => submitBooking()}
         disabled={submitting}
       >
         <Text style={styles.submitText}>
