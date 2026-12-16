@@ -25,7 +25,8 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
-      "expo-sharing"
+      "expo-sharing",
+      "expo-notifications"
     ],
     "extra": {
       "eas": {
@@ -38,6 +39,7 @@
     },
     "updates": {
       "url": "https://u.expo.dev/9ed7c47b-fb86-4819-9434-309406d6b432"
-    }
+    },
+    "scheme": "conciergemvp"
   }
 }
