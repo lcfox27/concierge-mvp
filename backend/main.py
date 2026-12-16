@@ -4,6 +4,7 @@ import uuid
 import hmac
 import base64
 import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, Any
 from enum import Enum
@@ -22,6 +23,8 @@ from dotenv import load_dotenv
 from supabase import create_client, Client
 
 from web_adapters import dispatch_site_adapter
+
+logger = logging.getLogger("concierge.places")
 
 load_dotenv(override=True)
 
@@ -312,8 +315,12 @@ async def search_google_places(text_query: str, region_code: str = "US", page_si
     async with httpx.AsyncClient(timeout=15.0) as client:
         resp = await client.post(GOOGLE_PLACES_URL, headers=headers, json=body)
         if resp.status_code >= 400:
+            logger.error("Google Places error %s: %s", resp.status_code, resp.text[:500])
             return []
-        return resp.json().get("places", [])
+        places = resp.json().get("places", [])
+        if not places:
+            logger.warning("Google Places returned no results for query=%r region=%r", text_query, region_code)
+        return places
 
 @app.post("/lookup-business-by-phone")
 async def lookup_business_by_phone(
