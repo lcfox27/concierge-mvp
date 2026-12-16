@@ -26,6 +26,9 @@ from web_adapters import dispatch_site_adapter
 
 logger = logging.getLogger("concierge.places")
 
+# How late (seconds) a booking may be at startup and still be run immediately.
+CATCHUP_GRACE_SECONDS = int(os.getenv("CATCHUP_GRACE_SECONDS", "300"))
+
 load_dotenv(override=True)
 
 app = FastAPI(title="Concierge Voice & Web AI Backend")
@@ -485,8 +488,25 @@ async def startup_event():
         for row in res.data or []:
             BOOKINGS[row["id"]] = row
             run_time = to_utc(row.get("trigger_at"))
-            if run_time and run_time > now_utc:
+            if not run_time:
+                continue
+            if run_time > now_utc:
                 schedule_booking_job(row["id"], run_time)
+                continue
+            # Release time passed while the service was down or redeploying.
+            late = (now_utc - run_time).total_seconds()
+            if late <= CATCHUP_GRACE_SECONDS:
+                logger.warning("Catch-up: running missed booking %s (%.0fs late)", row["id"], late)
+                schedule_booking_job(row["id"], now_utc + timedelta(seconds=2))
+            else:
+                logger.error("Missed booking %s by %.0fs; marking failed", row["id"], late)
+                row["status"] = "failed"
+                row["notes"] = "Missed its release time while the service was restarting; no call was placed."
+                BOOKINGS[row["id"]] = row
+                try:
+                    await finalize_booking_outcome(row)
+                except Exception:
+                    logger.exception("Could not finalize missed booking %s", row["id"])
 
 async def execute_booking(booking_id: str):
     booking = await db_get_booking(booking_id)
