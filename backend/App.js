@@ -33,7 +33,8 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
-    shouldShowAlert: true,
+    shouldShowBanner: true,
+    shouldShowList: true,
     shouldPlaySound: true,
     shouldSetBadge: false,
   }),
@@ -47,6 +48,17 @@ const CATEGORIES = [
   { id: 'event tickets', label: 'Tickets' },
 ];
 
+// Parses a Supabase auth link such as conciergemvp://reset#access_token=...&refresh_token=...&type=recovery
+function parseAuthLink(url) {
+  if (!url || !url.includes('#')) return null;
+  const params = {};
+  url.split('#')[1].split('&').forEach((pair) => {
+    const [k, v = ''] = pair.split('=');
+    if (k) params[decodeURIComponent(k)] = decodeURIComponent(v.replace(/\+/g, ' '));
+  });
+  return params;
+}
+
 export default function App() {
   const [session, setSession] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -54,6 +66,8 @@ export default function App() {
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
+  const [recoveryMode, setRecoveryMode] = useState(false);
+  const [newPassword, setNewPassword] = useState('');
 
   const [expoPushToken, setExpoPushToken] = useState('');
   const [bookingType, setBookingType] = useState('dinner reservation');
@@ -90,6 +104,32 @@ export default function App() {
     return () => {
       authSub?.subscription?.unsubscribe();
     };
+  }, []);
+
+  // Email links (confirm signup, reset password) open the app with tokens in the URL.
+  useEffect(() => {
+    const handleUrl = async (url) => {
+      const params = parseAuthLink(url);
+      if (!params) return;
+      if (params.error_description) {
+        Alert.alert('Link problem', params.error_description);
+        return;
+      }
+      if (params.access_token && params.refresh_token) {
+        const { error } = await supabase.auth.setSession({
+          access_token: params.access_token,
+          refresh_token: params.refresh_token,
+        });
+        if (error) {
+          Alert.alert('Link problem', error.message);
+          return;
+        }
+        if (params.type === 'recovery') setRecoveryMode(true);
+      }
+    };
+    Linking.getInitialURL().then(handleUrl).catch(() => {});
+    const sub = Linking.addEventListener('url', ({ url }) => handleUrl(url));
+    return () => sub.remove();
   }, []);
 
   const fetchBookings = async (activeSession = session) => {
@@ -136,12 +176,8 @@ export default function App() {
 
     return () => {
       clearInterval(interval);
-      if (notificationListener.current) {
-        Notifications.removeNotificationSubscription(notificationListener.current);
-      }
-      if (responseListener.current) {
-        Notifications.removeNotificationSubscription(responseListener.current);
-      }
+      notificationListener.current?.remove();
+      responseListener.current?.remove();
     };
   }, [session]);
 
@@ -182,6 +218,44 @@ export default function App() {
       }
     } catch (err) {
       Alert.alert('Authentication Error', err.message);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    if (!authEmail.trim()) {
+      Alert.alert('Enter your email', 'Type your email above, then tap Forgot password again.');
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(authEmail.trim(), {
+        redirectTo: 'conciergemvp://reset',
+      });
+      if (error) throw error;
+      Alert.alert('Check your email', 'If that email has an account, we sent a link to reset your password.');
+    } catch (err) {
+      Alert.alert('Reset Error', err.message);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSetNewPassword = async () => {
+    if (newPassword.length < 6) {
+      Alert.alert('Password too short', 'Use at least 6 characters.');
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) throw error;
+      setNewPassword('');
+      setRecoveryMode(false);
+      Alert.alert('Password updated', 'You are signed in with your new password.');
+    } catch (err) {
+      Alert.alert('Update Error', err.message);
     } finally {
       setAuthBusy(false);
     }
@@ -372,11 +446,37 @@ export default function App() {
     );
   }
 
+  if (recoveryMode && session) {
+    return (
+      <ScrollView contentContainerStyle={styles.authContainer}>
+        <Text style={styles.header}>AI Concierge</Text>
+        <View style={styles.authCard}>
+          <Text style={styles.authTitle}>Set a New Password</Text>
+          <Text style={styles.label}>New password</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="Minimum 6 characters"
+            value={newPassword}
+            onChangeText={setNewPassword}
+            secureTextEntry
+          />
+          <TouchableOpacity
+            style={[styles.submitBtn, authBusy && { opacity: 0.6 }]}
+            onPress={handleSetNewPassword}
+            disabled={authBusy}
+          >
+            <Text style={styles.submitText}>{authBusy ? 'Please wait...' : 'Update Password'}</Text>
+          </TouchableOpacity>
+        </View>
+      </ScrollView>
+    );
+  }
+
   if (!session) {
     return (
       <ScrollView contentContainerStyle={styles.authContainer}>
         <Text style={styles.header}>AI Concierge</Text>
-        <Text style={styles.subHeader}>Founding Member Portal â€¢ Dining, Golf, Classes, Doctors & Tickets</Text>
+        <Text style={styles.subHeader}>Founding Member Portal • Dining, Golf, Classes, Doctors & Tickets</Text>
 
         <View style={styles.authCard}>
           <Text style={styles.authTitle}>
@@ -411,6 +511,12 @@ export default function App() {
               {authBusy ? 'Please wait...' : authMode === 'signin' ? 'Sign In' : 'Create Account'}
             </Text>
           </TouchableOpacity>
+
+          {authMode === 'signin' && (
+            <TouchableOpacity onPress={handleForgotPassword} style={styles.switchAuthBtn} disabled={authBusy}>
+              <Text style={styles.switchAuthText}>Forgot password?</Text>
+            </TouchableOpacity>
+          )}
 
           <TouchableOpacity
             onPress={() => setAuthMode(authMode === 'signin' ? 'signup' : 'signin')}
@@ -626,7 +732,7 @@ export default function App() {
                 </View>
               </View>
               <Text style={styles.cardDetail}>
-                {item.booking_type.toUpperCase()} ({(item.channel || 'voice').toUpperCase()}) â€¢ {item.target_date}
+                {item.booking_type.toUpperCase()} ({(item.channel || 'voice').toUpperCase()}) • {item.target_date}
               </Text>
               <Text style={styles.cardDetail}>
                 Time: {item.booked_time ? `${item.booked_time} (Confirmed)` : `${item.preferred_time} (Requested)`}
