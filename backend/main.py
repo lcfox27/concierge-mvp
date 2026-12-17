@@ -5,6 +5,7 @@ import hmac
 import base64
 import asyncio
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, Any
 from enum import Enum
@@ -55,11 +56,11 @@ PUBLIC_BASE_URL = os.getenv(
 ).rstrip("/")
 if PUBLIC_BASE_URL and not PUBLIC_BASE_URL.startswith("http"):
     PUBLIC_BASE_URL = f"https://{PUBLIC_BASE_URL}"
-APP_API_KEY = os.getenv("APP_API_KEY", "")
 VAPI_WEBHOOK_SECRET = os.getenv("VAPI_WEBHOOK_SECRET", "")
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")
 SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY", "")
+SUPABASE_PUBLISHABLE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY", os.getenv("SUPABASE_ANON_KEY", ""))
 supabase: Optional[Client] = (
     create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
     if SUPABASE_URL and SUPABASE_SERVICE_KEY
@@ -87,6 +88,13 @@ if FERNET_SECRET_KEY:
 
 BOOKINGS: Dict[str, Dict[str, Any]] = {}
 CALL_TO_BOOKING: Dict[str, str] = {}
+
+
+@dataclass(frozen=True)
+class AuthenticatedUser:
+    user_id: str
+    access_token: str
+
 
 # ---------------------------------------------------------------------------
 # Encryption & Timezone Helpers
@@ -158,35 +166,110 @@ async def db_get_booking_by_call_id(call_id: str) -> Optional[Dict[str, Any]]:
             return booking
     return None
 
-async def db_list_bookings(user_id: Optional[str] = None):
-    if supabase:
-        def _query():
-            q = supabase.table("bookings").select("*").order("created_at", desc=True).limit(50)
-            if user_id and user_id != "admin":
-                q = q.eq("user_id", user_id)
-            return q.execute()
-        res = await asyncio.to_thread(_query)
-        rows = res.data or []
-    else:
-        rows = sorted(BOOKINGS.values(), key=lambda x: x.get("created_at", ""), reverse=True)
-        if user_id and user_id != "admin":
-            rows = [r for r in rows if r.get("user_id") == user_id]
+async def user_db_request(
+    user: AuthenticatedUser,
+    method: str,
+    table: str,
+    *,
+    params: Optional[Dict[str, str]] = None,
+    payload: Optional[Dict[str, Any]] = None,
+    prefer: Optional[str] = None,
+):
+    if not SUPABASE_URL or not SUPABASE_PUBLISHABLE_KEY:
+        raise HTTPException(status_code=503, detail="User-scoped Supabase access is not configured")
+    headers = {
+        "apikey": SUPABASE_PUBLISHABLE_KEY,
+        "Authorization": f"Bearer {user.access_token}",
+        "Content-Type": "application/json",
+    }
+    if prefer:
+        headers["Prefer"] = prefer
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            response = await client.request(
+                method,
+                f"{SUPABASE_URL.rstrip('/')}/rest/v1/{table}",
+                params=params,
+                headers=headers,
+                json=payload,
+            )
+    except httpx.HTTPError as error:
+        logger.error("User-scoped Supabase request failed (%s %s): %s", method, table, type(error).__name__)
+        raise HTTPException(status_code=503, detail="User data is temporarily unavailable") from error
+    if response.is_error:
+        logger.error(
+            "User-scoped Supabase request failed (%s %s): HTTP %s",
+            method,
+            table,
+            response.status_code,
+        )
+        raise HTTPException(status_code=503, detail="User data request failed")
+    if not response.content:
+        return None
+    try:
+        return response.json()
+    except ValueError as error:
+        logger.error("User-scoped Supabase returned invalid JSON (%s %s)", method, table)
+        raise HTTPException(status_code=502, detail="Invalid response from user data store") from error
 
+
+async def user_db_list_bookings(user: AuthenticatedUser):
+    rows = await user_db_request(
+        user,
+        "GET",
+        "bookings",
+        params={
+            "select": "*",
+            "user_id": f"eq.{user.user_id}",
+            "order": "created_at.desc",
+            "limit": "50",
+        },
+    )
     sanitized = []
-    for r in rows:
-        item = dict(r)
+    for row in rows or []:
+        item = dict(row)
         if item.get("portal_password"):
             item["portal_password"] = "********"
         sanitized.append(item)
     return sanitized
 
-async def db_get_profile(user_id: str) -> Optional[Dict[str, Any]]:
-    if not supabase or not user_id or user_id == "admin":
-        return None
-    res = await asyncio.to_thread(
-        lambda: supabase.table("profiles").select("*").eq("id", user_id).execute()
+
+async def user_db_get_booking(user: AuthenticatedUser, booking_id: str) -> Optional[Dict[str, Any]]:
+    rows = await user_db_request(
+        user,
+        "GET",
+        "bookings",
+        params={
+            "select": "*",
+            "id": f"eq.{booking_id}",
+            "user_id": f"eq.{user.user_id}",
+            "limit": "1",
+        },
     )
-    return res.data[0] if res.data else None
+    return rows[0] if rows else None
+
+
+async def user_db_insert_booking(user: AuthenticatedUser, record: Dict[str, Any]):
+    inserted = await user_db_request(
+        user,
+        "POST",
+        "bookings",
+        payload=record,
+        prefer="return=representation",
+    )
+    if not inserted:
+        raise HTTPException(status_code=503, detail="Booking was not saved")
+    BOOKINGS[record["id"]] = record
+
+
+async def user_db_get_profile(user: AuthenticatedUser) -> Optional[Dict[str, Any]]:
+    rows = await user_db_request(
+        user,
+        "GET",
+        "profiles",
+        params={"select": "*", "id": f"eq.{user.user_id}", "limit": "1"},
+    )
+    return rows[0] if rows else None
 
 async def db_upsert_profile(profile_data: Dict[str, Any]):
     if not supabase:
@@ -200,37 +283,36 @@ async def db_upsert_profile(profile_data: Dict[str, Any]):
 
 async def get_current_user_id(
     authorization: Optional[str] = Header(default=None),
-    x_api_key: Optional[str] = Header(default=None),
-) -> str:
-    # 1. Preferred: Per-user Supabase Auth JWT (Authorization: Bearer <token>)
-    if authorization and authorization.lower().startswith("bearer "):
-        token = authorization.split(" ", 1)[1].strip()
-        if not supabase:
-            raise HTTPException(status_code=500, detail="Supabase Auth not configured on server")
-        try:
-            user_resp = await asyncio.to_thread(lambda: supabase.auth.get_user(token))
-            if user_resp and user_resp.user and user_resp.user.id:
-                return str(user_resp.user.id)
-        except Exception:
-            raise HTTPException(status_code=401, detail="Invalid or expired user session token")
+) -> AuthenticatedUser:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Unauthorized: a valid Bearer token is required")
+    token = authorization.split(" ", 1)[1].strip()
+    if not token:
+        raise HTTPException(status_code=401, detail="Unauthorized: a valid Bearer token is required")
+    if not supabase:
+        raise HTTPException(status_code=500, detail="Supabase Auth not configured on server")
+    try:
+        user_resp = await asyncio.to_thread(lambda: supabase.auth.get_user(token))
+    except Exception as error:
+        raise HTTPException(status_code=401, detail="Invalid or expired user session token") from error
+    if not user_resp or not user_resp.user or not user_resp.user.id:
+        raise HTTPException(status_code=401, detail="Invalid or expired user session token")
+    return AuthenticatedUser(user_id=str(user_resp.user.id), access_token=token)
 
-    # 2. Fallback: Shared X-API-Key for internal/admin testing
-    if APP_API_KEY and x_api_key and hmac.compare_digest(x_api_key, APP_API_KEY):
-        return "admin"
 
-    raise HTTPException(status_code=401, detail="Unauthorized: Missing valid Bearer token or X-API-Key")
-
-async def require_active_subscription(user_id: str = Depends(get_current_user_id)) -> str:
-    if not REQUIRE_SUBSCRIPTION or user_id == "admin":
-        return user_id
-    profile = await db_get_profile(user_id)
+async def require_active_subscription(
+    user: AuthenticatedUser = Depends(get_current_user_id),
+) -> AuthenticatedUser:
+    if not REQUIRE_SUBSCRIPTION:
+        return user
+    profile = await user_db_get_profile(user)
     status = (profile or {}).get("subscription_status", "inactive")
     if status not in ("active", "trialing"):
         raise HTTPException(
             status_code=402,
             detail="Active Concierge subscription required to dispatch bookings.",
         )
-    return user_id
+    return user
 
 def verify_vapi_webhook_secret(x_vapi_secret: Optional[str] = Header(default=None)):
     if not VAPI_WEBHOOK_SECRET:
@@ -369,7 +451,7 @@ async def lookup_business_by_phone(
 @app.post("/lookup-venue")
 async def lookup_venue(
     request: VenueTextLookupRequest,
-    user_id: str = Depends(get_current_user_id),
+    user: AuthenticatedUser = Depends(get_current_user_id),
 ):
     if not GOOGLE_PLACES_API_KEY:
         raise HTTPException(status_code=500, detail="GOOGLE_PLACES_API_KEY not configured")
@@ -391,10 +473,8 @@ async def lookup_venue(
 # ---------------------------------------------------------------------------
 
 @app.get("/billing/status")
-async def get_billing_status(user_id: str = Depends(get_current_user_id)):
-    if user_id == "admin":
-        return {"subscription_status": "active", "is_active": True}
-    profile = await db_get_profile(user_id)
+async def get_billing_status(user: AuthenticatedUser = Depends(get_current_user_id)):
+    profile = await user_db_get_profile(user)
     status = (profile or {}).get("subscription_status", "inactive")
     return {
         "subscription_status": status,
@@ -405,7 +485,7 @@ async def get_billing_status(user_id: str = Depends(get_current_user_id)):
 @app.post("/billing/create-checkout-session")
 async def create_checkout_session(
     req: CheckoutSessionRequest,
-    user_id: str = Depends(get_current_user_id),
+    user: AuthenticatedUser = Depends(get_current_user_id),
 ):
     if not STRIPE_SECRET_KEY or not STRIPE_FOUNDING_PRICE_ID:
         raise HTTPException(status_code=500, detail="Stripe is not configured on the server")
@@ -414,9 +494,9 @@ async def create_checkout_session(
             lambda: stripe.checkout.Session.create(
                 mode="subscription",
                 line_items=[{"price": STRIPE_FOUNDING_PRICE_ID, "quantity": 1}],
-                client_reference_id=user_id,
+                client_reference_id=user.user_id,
                 customer_email=req.email,
-                metadata={"user_id": user_id},
+                metadata={"user_id": user.user_id},
                 success_url=req.success_url,
                 cancel_url=req.cancel_url,
             )
@@ -777,6 +857,7 @@ async def health_check():
     return {
         "status": "ok",
         "database": "supabase" if supabase else "in-memory",
+        "user_scoped_database": bool(SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY),
         "scheduled_jobs": len(scheduler.get_jobs()),
         "google_places": bool(GOOGLE_PLACES_API_KEY),
         "stripe": bool(STRIPE_SECRET_KEY),
@@ -786,12 +867,12 @@ async def health_check():
 @app.post("/bookings")
 async def create_booking(
     req: BookingRequest,
-    user_id: str = Depends(require_active_subscription),
+    user: AuthenticatedUser = Depends(require_active_subscription),
 ):
     booking_id = str(uuid.uuid4())
     record = req.model_dump()
     record["channel"] = req.channel.value
-    record["user_id"] = user_id
+    record["user_id"] = user.user_id
     if record.get("portal_password"):
         record["portal_password"] = encrypt_secret(record["portal_password"])
     # Auto-enrich address & Google Maps directions if missing
@@ -813,7 +894,7 @@ async def create_booking(
         "attempts": 0,
         "created_at": datetime.now(timezone.utc).isoformat(),
     })
-    await db_save_booking(record)
+    await user_db_insert_booking(user, record)
     if trigger_utc and trigger_utc > datetime.now(timezone.utc):
         schedule_booking_job(booking_id, trigger_utc)
     else:
@@ -826,13 +907,13 @@ async def create_booking(
     }
 
 @app.get("/bookings")
-async def list_bookings(user_id: str = Depends(get_current_user_id)):
-    return await db_list_bookings(user_id)
+async def list_bookings(user: AuthenticatedUser = Depends(get_current_user_id)):
+    return await user_db_list_bookings(user)
 
 @app.get("/bookings/{booking_id}")
-async def get_booking(booking_id: str, user_id: str = Depends(get_current_user_id)):
-    booking = await db_get_booking(booking_id)
-    if not booking or (user_id != "admin" and booking.get("user_id") not in (None, user_id)):
+async def get_booking(booking_id: str, user: AuthenticatedUser = Depends(get_current_user_id)):
+    booking = await user_db_get_booking(user, booking_id)
+    if not booking or booking.get("user_id") != user.user_id:
         raise HTTPException(status_code=404, detail="Booking not found")
     item = dict(booking)
     if item.get("portal_password"):
@@ -840,9 +921,9 @@ async def get_booking(booking_id: str, user_id: str = Depends(get_current_user_i
     return item
 
 @app.post("/bookings/{booking_id}/cancel")
-async def cancel_booking(booking_id: str, user_id: str = Depends(get_current_user_id)):
-    booking = await db_get_booking(booking_id)
-    if not booking or (user_id != "admin" and booking.get("user_id") not in (None, user_id)):
+async def cancel_booking(booking_id: str, user: AuthenticatedUser = Depends(get_current_user_id)):
+    booking = await user_db_get_booking(user, booking_id)
+    if not booking or booking.get("user_id") != user.user_id:
         raise HTTPException(status_code=404, detail="Booking not found")
     job_id = f"booking_{booking_id}"
     if scheduler.get_job(job_id):
@@ -853,9 +934,9 @@ async def cancel_booking(booking_id: str, user_id: str = Depends(get_current_use
     return {"booking_id": booking_id, "status": "cancelled"}
 
 @app.post("/bookings/{booking_id}/retry")
-async def retry_booking(booking_id: str, user_id: str = Depends(require_active_subscription)):
-    booking = await db_get_booking(booking_id)
-    if not booking or (user_id != "admin" and booking.get("user_id") not in (None, user_id)):
+async def retry_booking(booking_id: str, user: AuthenticatedUser = Depends(require_active_subscription)):
+    booking = await user_db_get_booking(user, booking_id)
+    if not booking or booking.get("user_id") != user.user_id:
         raise HTTPException(status_code=404, detail="Booking not found")
     booking["status"] = "scheduled"
     booking["notes"] = ""
@@ -864,9 +945,9 @@ async def retry_booking(booking_id: str, user_id: str = Depends(require_active_s
     return {"booking_id": booking_id, "status": booking["status"]}
 
 @app.get("/bookings/{booking_id}/calendar.ics")
-async def download_booking_ics(booking_id: str, user_id: str = Depends(get_current_user_id)):
-    booking = await db_get_booking(booking_id)
-    if not booking or (user_id != "admin" and booking.get("user_id") not in (None, user_id)):
+async def download_booking_ics(booking_id: str, user: AuthenticatedUser = Depends(get_current_user_id)):
+    booking = await user_db_get_booking(user, booking_id)
+    if not booking or booking.get("user_id") != user.user_id:
         raise HTTPException(status_code=404, detail="Booking not found")
     booked_t = booking.get("booked_time") or booking["preferred_time"]
     ics_bytes = generate_ics_bytes(booking, booked_t)

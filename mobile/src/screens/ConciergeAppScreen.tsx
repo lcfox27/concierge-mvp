@@ -19,10 +19,12 @@ import {
 import * as Notifications from 'expo-notifications';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
+import type { Session } from '@supabase/supabase-js';
+import AuthScreen from '../components/auth-screen';
+import { supabase } from '../lib/supabase';
 
 const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL || 'https://your-domain.up.railway.app';
-const APP_API_KEY = process.env.EXPO_PUBLIC_APP_API_KEY || 'your_app_api_key';
-const CONTACT_STORAGE_KEY = 'concierge.contact.v1';
+const CONTACT_STORAGE_KEY_PREFIX = 'concierge.contact.v1';
 const TIME_OPTIONS = [
   '9:00 AM', '9:30 AM', '10:00 AM', '10:30 AM', '11:00 AM', '11:30 AM',
   '12:00 PM', '12:30 PM', '1:00 PM', '1:30 PM', '2:00 PM', '2:30 PM',
@@ -121,11 +123,16 @@ const CATEGORIES = [
 ];
 
 async function apiFetch(path: string, options: RequestInit = {}) {
+  const { data, error } = await supabase.auth.getSession();
+  if (error) throw new Error(error.message);
+  const accessToken = data.session?.access_token;
+  if (!accessToken) throw new Error('Your session has expired. Sign in again to continue.');
   const res = await fetch(`${API_BASE_URL}${path}`, {
     ...options,
     headers: {
       'Content-Type': 'application/json',
-      'X-API-Key': APP_API_KEY, 'Bypass-Tunnel-Reminder': 'true', 'X-Github-Token': 'true',
+      Authorization: `Bearer ${accessToken}`,
+      'Bypass-Tunnel-Reminder': 'true',
       ...(options.headers || {}),
     },
   });
@@ -160,9 +167,11 @@ async function registerForPushNotificationsAsync(): Promise<string> {
 export function CreateBookingForm({
   expoPushToken,
   onCreated,
+  userId,
 }: {
   expoPushToken: string;
   onCreated: () => void;
+  userId: string;
 }) {
   const [channel, setChannel] = useState<'voice' | 'web'>('voice');
   const [bookingType, setBookingType] = useState('reservation');
@@ -194,6 +203,7 @@ export function CreateBookingForm({
   const [pickerDate, setPickerDate] = useState(new Date());
   const [pickerMonth, setPickerMonth] = useState(new Date());
   const [pickerTime, setPickerTime] = useState('');
+  const contactStorageKey = `${CONTACT_STORAGE_KEY_PREFIX}.${userId}`;
   const latestVenueName = useRef('');
   const latestChannel = useRef(channel);
   const lastLookupQuery = useRef('');
@@ -206,7 +216,7 @@ export function CreateBookingForm({
 
   useEffect(() => {
     let active = true;
-    AsyncStorage.getItem(CONTACT_STORAGE_KEY)
+    AsyncStorage.getItem(contactStorageKey)
       .then((stored) => {
         if (!active) return;
         if (stored) {
@@ -229,13 +239,13 @@ export function CreateBookingForm({
     return () => {
       active = false;
     };
-  }, []);
+  }, [contactStorageKey]);
 
   useEffect(() => {
     if (!contactInfoLoaded || !contactStorageAvailable) return;
     const timer = setTimeout(() => {
       AsyncStorage.setItem(
-        CONTACT_STORAGE_KEY,
+        contactStorageKey,
         JSON.stringify({ name: userName, phone: userPhone, email: userEmail })
       ).catch(() => {
         if (!contactSaveErrorShown.current) {
@@ -245,7 +255,7 @@ export function CreateBookingForm({
       });
     }, 400);
     return () => clearTimeout(timer);
-  }, [contactInfoLoaded, contactStorageAvailable, userName, userPhone, userEmail]);
+  }, [contactInfoLoaded, contactStorageAvailable, userName, userPhone, userEmail, contactStorageKey]);
 
   const runVenueLookup = useCallback(async (rawQuery: string) => {
     const query = rawQuery.trim();
@@ -1026,18 +1036,75 @@ export function BookingsDashboard({ refreshSignal }: { refreshSignal: number }) 
 }
 
 export default function ConciergeAppScreen() {
+  const [session, setSession] = useState<Session | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'new' | 'list'>('new');
   const [expoPushToken, setExpoPushToken] = useState('');
   const [refreshSignal, setRefreshSignal] = useState(0);
 
   useEffect(() => {
+    let active = true;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession);
+    });
+    supabase.auth.getSession()
+      .then(({ data, error }) => {
+        if (!active) return;
+        if (error) Alert.alert('Authentication Error', error.message);
+        setSession(data.session);
+        setAuthLoading(false);
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        Alert.alert(
+          'Authentication Error',
+          error instanceof Error ? error.message : 'Could not restore your sign-in session.'
+        );
+        setAuthLoading(false);
+      });
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
     registerForPushNotificationsAsync().then(setExpoPushToken);
   }, []);
+
+  const handleSignOut = async () => {
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) Alert.alert('Sign Out Error', error.message);
+    } catch (error) {
+      Alert.alert(
+        'Sign Out Error',
+        error instanceof Error ? error.message : 'Could not sign out.'
+      );
+    }
+  };
+
+  if (authLoading) {
+    return (
+      <SafeAreaView style={styles.safeArea}>
+        <ActivityIndicator style={{ marginTop: 40 }} size="large" color="#111827" />
+      </SafeAreaView>
+    );
+  }
+  if (!session) return <AuthScreen />;
 
   return (
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.topBar}>
-        <Text style={styles.headerTitle}>Concierge AI</Text>
+        <View style={styles.accountRow}>
+          <View>
+            <Text style={styles.headerTitle}>Concierge AI</Text>
+            {session.user.email ? <Text style={styles.accountEmail}>{session.user.email}</Text> : null}
+          </View>
+          <TouchableOpacity onPress={handleSignOut}>
+            <Text style={styles.signOutText}>Sign out</Text>
+          </TouchableOpacity>
+        </View>
         <View style={styles.tabSwitch}>
           <TouchableOpacity
             style={[styles.tabBtn, activeTab === 'new' && styles.tabBtnActive]}
@@ -1059,7 +1126,9 @@ export default function ConciergeAppScreen() {
 
       {activeTab === 'new' ? (
         <CreateBookingForm
+          key={session.user.id}
           expoPushToken={expoPushToken}
+          userId={session.user.id}
           onCreated={() => {
             setRefreshSignal((s) => s + 1);
             setActiveTab('list');
@@ -1082,6 +1151,9 @@ const styles = StyleSheet.create({
     borderBottomColor: '#E5E7EB',
   },
   headerTitle: { fontSize: 22, fontWeight: '700', color: '#111827', marginBottom: 10 },
+  accountRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  accountEmail: { color: '#6B7280', fontSize: 12, marginTop: -7, marginBottom: 10 },
+  signOutText: { color: '#1D4ED8', fontSize: 13, fontWeight: '600', marginBottom: 10 },
   tabSwitch: { flexDirection: 'row', backgroundColor: '#F3F4F6', borderRadius: 8, padding: 3 },
   tabBtn: { flex: 1, paddingVertical: 8, alignItems: 'center', borderRadius: 6 },
   tabBtnActive: { backgroundColor: '#FFFFFF' },

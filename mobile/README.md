@@ -25,6 +25,16 @@ In the output, you'll find options to open the app in a
 
 You can start developing by editing the files inside the **src/app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
 
+## Authentication configuration
+
+The app signs in with Supabase Auth and uses the user's access token for
+backend requests. `EXPO_PUBLIC_SUPABASE_URL` and
+`EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` can override the existing project
+configuration for a different build target. These are client-facing project
+values; never add a service-role or backend admin key to Expo configuration.
+Remove `EXPO_PUBLIC_APP_API_KEY` from local and EAS environments; the backend
+no longer accepts it.
+
 ## Get a fresh project
 
 When you're ready, run:
