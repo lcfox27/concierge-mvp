@@ -198,8 +198,11 @@ export function CreateBookingForm({
   const latestChannel = useRef(channel);
   const lastLookupQuery = useRef('');
   const contactSaveErrorShown = useRef(false);
-  latestVenueName.current = venueName;
-  latestChannel.current = channel;
+
+  useEffect(() => {
+    latestVenueName.current = venueName;
+    latestChannel.current = channel;
+  }, [venueName, channel]);
 
   useEffect(() => {
     let active = true;
@@ -211,6 +214,9 @@ export function CreateBookingForm({
           setUserName(contact.name || '');
           setUserPhone(contact.phone || '');
           setUserEmail(contact.email || '');
+          if (contact.name?.trim() && contact.phone?.trim() && contact.email?.trim()) {
+            setContactCollapsed(true);
+          }
         }
         setContactInfoLoaded(true);
       })
@@ -240,12 +246,6 @@ export function CreateBookingForm({
     }, 400);
     return () => clearTimeout(timer);
   }, [contactInfoLoaded, contactStorageAvailable, userName, userPhone, userEmail]);
-
-  useEffect(() => {
-    if (userName.trim() && userPhone.trim() && userEmail.trim()) {
-      setContactCollapsed(true);
-    }
-  }, [userName, userPhone, userEmail]);
 
   const runVenueLookup = useCallback(async (rawQuery: string) => {
     const query = rawQuery.trim();
@@ -282,23 +282,13 @@ export function CreateBookingForm({
   useEffect(() => {
     if (channel !== 'voice' || venueName.trim().length < 3) {
       lastLookupQuery.current = '';
-      setVenueMatches([]);
-      setVenueLookupStatus('idle');
       return;
     }
-    setVenueMatches([]);
     const timer = setTimeout(() => {
       runVenueLookup(venueName);
     }, 800);
     return () => clearTimeout(timer);
   }, [venueName, channel, runVenueLookup]);
-
-  useEffect(() => {
-    if (channel !== 'voice') {
-      setVenueMatches([]);
-      setVenueLookupStatus('idle');
-    }
-  }, [channel]);
 
   const applyVenueMatch = (match: VenueMatch) => {
     lastLookupQuery.current = (match.businessName || '').trim();
@@ -414,7 +404,14 @@ export function CreateBookingForm({
               <TouchableOpacity
                 key={ch}
                 style={[styles.segmentBtn, channel === ch && styles.segmentBtnActive]}
-                onPress={() => setChannel(ch)}
+                onPress={() => {
+                  setChannel(ch);
+                  if (ch !== 'voice') {
+                    setVenueMatches([]);
+                    setVenueLookupStatus('idle');
+                    lastLookupQuery.current = '';
+                  }
+                }}
               >
                 <Text style={[styles.segmentText, channel === ch && styles.segmentTextActive]}>
                   {ch === 'voice' ? 'Voice call' : 'Website'}
@@ -446,6 +443,9 @@ export function CreateBookingForm({
             onChangeText={(value) => {
               setVenueName(value);
               setVenuePhoneSource(null);
+              setVenueMatches([]);
+              setVenueLookupStatus(value.trim().length < 3 ? 'idle' : 'loading');
+              if (value.trim().length < 3) lastLookupQuery.current = '';
             }}
             onBlur={() => runVenueLookup(venueName)}
           />
@@ -622,13 +622,24 @@ export function CreateBookingForm({
               <Text style={styles.contactSummary}>{userName} · {userPhone} · {userEmail}</Text>
             ) : (
               <>
-                <TextInput style={styles.input} placeholder="Full name" value={userName} onChangeText={setUserName} />
+                <TextInput
+                  style={styles.input}
+                  placeholder="Full name"
+                  value={userName}
+                  onChangeText={(value) => {
+                    setUserName(value);
+                    if (value.trim() && userPhone.trim() && userEmail.trim()) setContactCollapsed(true);
+                  }}
+                />
                 <TextInput
                   style={styles.input}
                   placeholder="Callback phone"
                   keyboardType="phone-pad"
                   value={userPhone}
-                  onChangeText={setUserPhone}
+                  onChangeText={(value) => {
+                    setUserPhone(value);
+                    if (userName.trim() && value.trim() && userEmail.trim()) setContactCollapsed(true);
+                  }}
                 />
                 <TextInput
                   style={styles.input}
@@ -636,7 +647,10 @@ export function CreateBookingForm({
                   keyboardType="email-address"
                   autoCapitalize="none"
                   value={userEmail}
-                  onChangeText={setUserEmail}
+                  onChangeText={(value) => {
+                    setUserEmail(value);
+                    if (userName.trim() && userPhone.trim() && value.trim()) setContactCollapsed(true);
+                  }}
                 />
               </>
             )}
@@ -842,7 +856,8 @@ export function BookingsDashboard({ refreshSignal }: { refreshSignal: number }) 
   }, []);
 
   useEffect(() => {
-    loadBookings();
+    const timer = setTimeout(() => loadBookings(), 0);
+    return () => clearTimeout(timer);
   }, [loadBookings, refreshSignal]);
 
   const hasActiveBookings = bookings.some((booking) =>
@@ -899,12 +914,13 @@ export function BookingsDashboard({ refreshSignal }: { refreshSignal: number }) 
   };
 
   const handleCheckWithVenue = async (booking: BookingRecord) => {
-    if (!booking.venue_phone) {
+    const phoneNumber = booking.venue_phone?.replace(/[^\d+*#]/g, '');
+    if (!phoneNumber) {
       Alert.alert('Phone Unavailable', 'This booking does not have a venue phone number.');
       return;
     }
     try {
-      await Linking.openURL(`tel:${booking.venue_phone}`);
+      await Linking.openURL(`tel:${phoneNumber}`);
     } catch (err: any) {
       Alert.alert('Unable to Call', err.message || 'Could not open the phone app.');
     }
@@ -928,8 +944,8 @@ export function BookingsDashboard({ refreshSignal }: { refreshSignal: number }) 
           }}
         />
       }
-      ListEmptyComponent={<Text style={styles.emptyText}>No bookings yet. Tap "New Request" to start.</Text>}
-      ListHeaderComponent={loadError ? <Text style={styles.loadError}>{loadError}</Text> : null}
+      ListEmptyComponent={<Text style={styles.emptyText}>No bookings yet. Tap &quot;New Request&quot; to start.</Text>}
+      ListHeaderComponent={loadError ? <Text style={styles.loadError}>{loadError}</Text> : undefined}
       renderItem={({ item }) => {
         const isConfirmed = item.status === 'confirmed';
         const isCancellable = ['scheduled', 'retrying'].includes(item.status);
