@@ -620,6 +620,8 @@ def build_vapi_payload(booking: Dict[str, Any]) -> Dict[str, Any]:
             "voicemailDetection": {"provider": "vapi"},
             "voicemailMessage": "",
             "maxDurationSeconds": 240,
+            # Keeps Vapi from ending the call during IVR menus or hold music, when the agent is silent.
+            "silenceTimeoutSeconds": 150,
             "server": {
                 "url": f"{PUBLIC_BASE_URL}/webhooks/vapi",
                 "headers": {"X-Vapi-Secret": VAPI_WEBHOOK_SECRET},
