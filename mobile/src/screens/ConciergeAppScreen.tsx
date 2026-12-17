@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   SafeAreaView,
   View,
@@ -7,6 +8,8 @@ import {
   TouchableOpacity,
   FlatList,
   ScrollView,
+  Modal,
+  Linking,
   StyleSheet,
   ActivityIndicator,
   Alert,
@@ -19,6 +22,66 @@ import * as Sharing from 'expo-sharing';
 
 const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL || 'https://your-domain.up.railway.app';
 const APP_API_KEY = process.env.EXPO_PUBLIC_APP_API_KEY || 'your_app_api_key';
+const CONTACT_STORAGE_KEY = 'concierge.contact.v1';
+const TIME_OPTIONS = [
+  '9:00 AM', '9:30 AM', '10:00 AM', '10:30 AM', '11:00 AM', '11:30 AM',
+  '12:00 PM', '12:30 PM', '1:00 PM', '1:30 PM', '2:00 PM', '2:30 PM',
+  '3:00 PM', '3:30 PM', '4:00 PM', '4:30 PM', '5:00 PM', '5:30 PM',
+  '6:00 PM', '6:30 PM', '7:00 PM', '7:30 PM', '8:00 PM', '8:30 PM',
+  '9:00 PM',
+];
+
+function dateToKey(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function dateFromKey(key: string): Date | null {
+  if (!key) return null;
+  const [year, month, day] = key.split('-').map(Number);
+  if (!year || !month || !day) return null;
+  return new Date(year, month - 1, day);
+}
+
+function timeToMinutes(time: string): number | null {
+  const match = time.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (!match) return null;
+  const [, hourText, minuteText, periodText] = match;
+  const hour = Number(hourText) % 12 + (periodText.toUpperCase() === 'PM' ? 12 : 0);
+  return hour * 60 + Number(minuteText);
+}
+
+function minutesToTime(minutes: number): string {
+  const normalized = ((minutes % 1440) + 1440) % 1440;
+  const hour24 = Math.floor(normalized / 60);
+  const hour12 = hour24 % 12 || 12;
+  const minute = String(normalized % 60).padStart(2, '0');
+  return `${hour12}:${minute} ${hour24 >= 12 ? 'PM' : 'AM'}`;
+}
+
+function getFallbackWindow(preferredTime: string, radiusMinutes: number): string {
+  const preferredMinutes = timeToMinutes(preferredTime);
+  if (preferredMinutes === null) return '';
+  return `${minutesToTime(preferredMinutes - radiusMinutes)} - ${minutesToTime(preferredMinutes + radiusMinutes)}`;
+}
+
+function getStatusLabel(status: string): string {
+  switch (status.toLowerCase()) {
+    case 'scheduled': return 'Scheduled';
+    case 'calling': return 'Calling';
+    case 'retrying': return 'Retrying';
+    case 'confirmed': return 'Confirmed';
+    case 'completed_unconfirmed':
+    case 'failed':
+    case 'unavailable':
+    case 'voicemail': return 'Needs you';
+    case 'cancelled': return 'Cancelled';
+    default:
+      return status.replace(/_/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+  }
+}
 
 export interface BookingRecord {
   id: string;
@@ -36,6 +99,7 @@ export interface BookingRecord {
   booked_time?: string;
   confirmation_number?: string;
   notes?: string;
+  transcript?: string;
   ics_base64?: string;
   trigger_at?: string;
   created_at: string;
@@ -104,28 +168,84 @@ export function CreateBookingForm({
   const [bookingType, setBookingType] = useState('reservation');
   const [venueName, setVenueName] = useState('');
   const [venuePhone, setVenuePhone] = useState('');
+  const [venuePhoneSource, setVenuePhoneSource] = useState<'google' | 'manual' | null>(null);
   const [targetUrl, setTargetUrl] = useState('');
   const [portalUsername, setPortalUsername] = useState('');
   const [portalPassword, setPortalPassword] = useState('');
-  const [targetDate, setTargetDate] = useState('2026-12-20');
-  const [preferredTime, setPreferredTime] = useState('7:30 PM');
-  const [fallbackWindow, setFallbackWindow] = useState('6:30 PM - 8:30 PM');
-  const [partySize, setPartySize] = useState('2');
-  const [triggerAt, setTriggerAt] = useState('');
+  const [targetDate, setTargetDate] = useState('');
+  const [preferredTime, setPreferredTime] = useState('');
+  const [fallbackRadius, setFallbackRadius] = useState(60);
+  const [partySize, setPartySize] = useState(2);
+  const [triggerMode, setTriggerMode] = useState<'now' | 'scheduled'>('now');
+  const [triggerAt, setTriggerAt] = useState<Date | null>(null);
   const [extraDetails, setExtraDetails] = useState('');
   const [userName, setUserName] = useState('');
   const [userPhone, setUserPhone] = useState('');
   const [userEmail, setUserEmail] = useState('');
+  const [contactInfoLoaded, setContactInfoLoaded] = useState(false);
+  const [contactStorageAvailable, setContactStorageAvailable] = useState(true);
+  const [contactCollapsed, setContactCollapsed] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [venueLookupStatus, setVenueLookupStatus] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
   const [venueMatches, setVenueMatches] = useState<VenueMatch[]>([]);
-  // Kept for later use (e.g. linking to the venue); not part of the submit payload.
-  const [venueMapsUrl, setVenueMapsUrl] = useState('');
+  const [datePickerFor, setDatePickerFor] = useState<'booking' | 'trigger' | null>(null);
+  const [pickerDate, setPickerDate] = useState(new Date());
+  const [pickerMonth, setPickerMonth] = useState(new Date());
+  const [pickerTime, setPickerTime] = useState('');
   const latestVenueName = useRef('');
   const latestChannel = useRef(channel);
   const lastLookupQuery = useRef('');
+  const contactSaveErrorShown = useRef(false);
   latestVenueName.current = venueName;
   latestChannel.current = channel;
+
+  useEffect(() => {
+    let active = true;
+    AsyncStorage.getItem(CONTACT_STORAGE_KEY)
+      .then((stored) => {
+        if (!active) return;
+        if (stored) {
+          const contact = JSON.parse(stored) as { name?: string; phone?: string; email?: string };
+          setUserName(contact.name || '');
+          setUserPhone(contact.phone || '');
+          setUserEmail(contact.email || '');
+        }
+        setContactInfoLoaded(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        setContactStorageAvailable(false);
+        setContactInfoLoaded(true);
+        Alert.alert('Contact Info Unavailable', 'Saved contact details could not be loaded from this device.');
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!contactInfoLoaded || !contactStorageAvailable) return;
+    const timer = setTimeout(() => {
+      AsyncStorage.setItem(
+        CONTACT_STORAGE_KEY,
+        JSON.stringify({ name: userName, phone: userPhone, email: userEmail })
+      ).catch(() => {
+        if (!contactSaveErrorShown.current) {
+          contactSaveErrorShown.current = true;
+          Alert.alert('Contact Info Not Saved', 'Your contact details could not be saved on this device.');
+        }
+      });
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [contactInfoLoaded, contactStorageAvailable, userName, userPhone, userEmail]);
+
+  useEffect(() => {
+    if (userName.trim() && userPhone.trim() && userEmail.trim()) {
+      setContactCollapsed(true);
+    }
+  }, [userName, userPhone, userEmail]);
 
   const runVenueLookup = useCallback(async (rawQuery: string) => {
     const query = rawQuery.trim();
@@ -146,19 +266,17 @@ export function CreateBookingForm({
       setVenueMatches(results);
       setVenueLookupStatus('done');
       const top = results[0];
-      if (top && top.phoneNumber) {
-        // Only fill the phone when the user has not entered one.
-        setVenuePhone((prev) => (prev.trim() ? prev : top.phoneNumber));
-        setVenueMapsUrl((prev) => prev || top.mapsUrl || '');
+      if (top?.phoneNumber && !venuePhone.trim()) {
+        setVenuePhone(top.phoneNumber);
+        setVenuePhoneSource('google');
       }
     } catch {
-      // Fail silently; the user can still type the phone number manually.
       if (isStale()) return;
       lastLookupQuery.current = '';
       setVenueMatches([]);
       setVenueLookupStatus('error');
     }
-  }, []);
+  }, [venuePhone]);
 
   // Debounced lookup while typing the venue name.
   useEffect(() => {
@@ -168,36 +286,87 @@ export function CreateBookingForm({
       setVenueLookupStatus('idle');
       return;
     }
+    setVenueMatches([]);
     const timer = setTimeout(() => {
       runVenueLookup(venueName);
     }, 800);
     return () => clearTimeout(timer);
   }, [venueName, channel, runVenueLookup]);
 
+  useEffect(() => {
+    if (channel !== 'voice') {
+      setVenueMatches([]);
+      setVenueLookupStatus('idle');
+    }
+  }, [channel]);
+
   const applyVenueMatch = (match: VenueMatch) => {
-    // Prevent the name change below from triggering another lookup.
     lastLookupQuery.current = (match.businessName || '').trim();
     setVenueName(match.businessName);
-    if (match.phoneNumber) setVenuePhone(match.phoneNumber);
-    setVenueMapsUrl(match.mapsUrl || '');
+    if (match.phoneNumber) {
+      setVenuePhone(match.phoneNumber);
+      setVenuePhoneSource('google');
+    }
     setVenueMatches([]);
     setVenueLookupStatus('done');
   };
 
-  const handleSubmit = async () => {
-    if (!venueName || !userName || !userPhone || !userEmail) {
+  const openDatePicker = (picker: 'booking' | 'trigger') => {
+    const selected = picker === 'booking'
+      ? dateFromKey(targetDate) || new Date()
+      : triggerAt || new Date();
+    setPickerDate(selected);
+    setPickerMonth(new Date(selected.getFullYear(), selected.getMonth(), 1));
+    setPickerTime(picker === 'trigger' && triggerAt
+      ? minutesToTime(triggerAt.getHours() * 60 + triggerAt.getMinutes())
+      : '');
+    setDatePickerFor(picker);
+  };
+
+  const savePickedDate = () => {
+    if (datePickerFor === 'booking') {
+      setTargetDate(dateToKey(pickerDate));
+      setDatePickerFor(null);
+      return;
+    }
+    if (datePickerFor !== 'trigger') return;
+    const minutes = timeToMinutes(pickerTime);
+    if (minutes === null) return;
+    const scheduled = new Date(pickerDate);
+    scheduled.setHours(Math.floor(minutes / 60), minutes % 60, 0, 0);
+    setTriggerAt(scheduled);
+    setDatePickerFor(null);
+  };
+
+  const handleReview = () => {
+    if (!venueName.trim() || !userName.trim() || !userPhone.trim() || !userEmail.trim()) {
       Alert.alert('Missing Info', 'Please enter your contact details and venue name.');
       return;
     }
-    if (channel === 'voice' && !venuePhone) {
+    if (channel === 'voice' && !venuePhone.trim()) {
       Alert.alert('Missing Phone', 'Please enter the venue phone number for a voice call.');
       return;
     }
-    if (channel === 'web' && !targetUrl) {
+    if (channel === 'web' && !targetUrl.trim()) {
       Alert.alert('Missing URL', 'Please enter the booking URL (Resy, OpenTable, Tock, Mindbody, ForeUP).');
       return;
     }
+    if (!targetDate || !preferredTime) {
+      Alert.alert('Missing Date or Time', 'Choose a booking date and preferred time before continuing.');
+      return;
+    }
+    if (triggerMode === 'scheduled' && !triggerAt) {
+      Alert.alert('Missing Schedule Time', 'Choose when the concierge request should start.');
+      return;
+    }
+    if (triggerMode === 'scheduled' && triggerAt && triggerAt <= new Date()) {
+      Alert.alert('Invalid Schedule Time', 'Choose a future date and time, or run the request now.');
+      return;
+    }
+    setReviewing(true);
+  };
 
+  const handleSubmit = async () => {
     setSubmitting(true);
     try {
       await apiFetch('/bookings', {
@@ -216,14 +385,16 @@ export function CreateBookingForm({
           portal_password: portalPassword,
           target_date: targetDate,
           preferred_time: preferredTime,
-          fallback_window: fallbackWindow,
-          party_size: parseInt(partySize, 10) || 1,
+          fallback_window: getFallbackWindow(preferredTime, fallbackRadius),
+          party_size: partySize,
           extra_details: extraDetails,
-          trigger_at: triggerAt.trim() ? triggerAt.trim() : null,
+          trigger_at: triggerMode === 'scheduled' && triggerAt ? triggerAt.toISOString() : null,
         }),
       });
       Alert.alert('Queued', `Concierge ${channel} booking scheduled for ${venueName}.`);
       setVenueName('');
+      setVenuePhone('');
+      setVenuePhoneSource(null);
       setExtraDetails('');
       onCreated();
     } catch (err: any) {
@@ -235,166 +406,410 @@ export function CreateBookingForm({
 
   return (
     <ScrollView style={styles.formContainer} contentContainerStyle={{ paddingBottom: 40 }}>
-      <Text style={styles.sectionTitle}>1. Execution Channel</Text>
-      <View style={styles.segmentedRow}>
-        {(['voice', 'web'] as const).map((ch) => (
-          <TouchableOpacity
-            key={ch}
-            style={[styles.segmentBtn, channel === ch && styles.segmentBtnActive]}
-            onPress={() => setChannel(ch)}
-          >
-            <Text style={[styles.segmentText, channel === ch && styles.segmentTextActive]}>
-              {ch === 'voice' ? 'Voice AI Call' : 'Web Automation'}
-            </Text>
-          </TouchableOpacity>
-        ))}
-      </View>
-
-      <Text style={styles.sectionTitle}>2. Category</Text>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
-        {CATEGORIES.map((cat) => (
-          <TouchableOpacity
-            key={cat.value}
-            style={[styles.chip, bookingType === cat.value && styles.chipActive]}
-            onPress={() => setBookingType(cat.value)}
-          >
-            <Text style={[styles.chipText, bookingType === cat.value && styles.chipTextActive]}>
-              {cat.label}
-            </Text>
-          </TouchableOpacity>
-        ))}
-      </ScrollView>
-
-      <Text style={styles.sectionTitle}>3. Venue & Target</Text>
-      <TextInput
-        style={styles.input}
-        placeholder="Venue / Course / Clinic Name"
-        value={venueName}
-        onChangeText={setVenueName}
-        onBlur={() => runVenueLookup(venueName)}
-      />
-      {channel === 'voice' && venueLookupStatus === 'loading' ? (
-        <Text style={styles.suggestHint}>Looking up venue...</Text>
-      ) : null}
-      {channel === 'voice' && venueMatches.length > 0 ? (
-        <View style={styles.suggestBox}>
-          <Text style={styles.suggestTitle}>Suggested matches</Text>
-          {venueMatches.map((m, idx) => (
-            <TouchableOpacity
-              key={`${m.businessName}-${m.formattedAddress}-${idx}`}
-              style={styles.suggestItem}
-              onPress={() => applyVenueMatch(m)}
-            >
-              <Text style={styles.suggestName}>{m.businessName}</Text>
-              {m.formattedAddress ? <Text style={styles.suggestAddr}>{m.formattedAddress}</Text> : null}
-            </TouchableOpacity>
-          ))}
-        </View>
-      ) : null}
-      {channel === 'voice' ? (
-        <TextInput
-          style={styles.input}
-          placeholder="Venue Phone (+13125550199)"
-          keyboardType="phone-pad"
-          value={venuePhone}
-          onChangeText={setVenuePhone}
-        />
-      ) : (
+      {!reviewing ? (
         <>
+          <Text style={styles.sectionTitle}>How should we make the booking?</Text>
+          <View style={styles.segmentedRow}>
+            {(['voice', 'web'] as const).map((ch) => (
+              <TouchableOpacity
+                key={ch}
+                style={[styles.segmentBtn, channel === ch && styles.segmentBtnActive]}
+                onPress={() => setChannel(ch)}
+              >
+                <Text style={[styles.segmentText, channel === ch && styles.segmentTextActive]}>
+                  {ch === 'voice' ? 'Voice call' : 'Website'}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          <Text style={styles.sectionTitle}>Booking type</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+            {CATEGORIES.map((cat) => (
+              <TouchableOpacity
+                key={cat.value}
+                style={[styles.chip, bookingType === cat.value && styles.chipActive]}
+                onPress={() => setBookingType(cat.value)}
+              >
+                <Text style={[styles.chipText, bookingType === cat.value && styles.chipTextActive]}>
+                  {cat.label}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+
+          <Text style={styles.sectionTitle}>Where?</Text>
           <TextInput
             style={styles.input}
-            placeholder="Target URL (Resy, OpenTable, Tock, Mindbody, ForeUP)"
-            autoCapitalize="none"
-            value={targetUrl}
-            onChangeText={setTargetUrl}
+            placeholder={channel === 'voice' ? 'Venue, course, or clinic' : 'Business or venue name'}
+            value={venueName}
+            onChangeText={(value) => {
+              setVenueName(value);
+              setVenuePhoneSource(null);
+            }}
+            onBlur={() => runVenueLookup(venueName)}
           />
-          <TextInput
-            style={styles.input}
-            placeholder="Portal Username / Email (Optional)"
-            autoCapitalize="none"
-            value={portalUsername}
-            onChangeText={setPortalUsername}
-          />
-          <TextInput
-            style={styles.input}
-            placeholder="Portal Password (Optional)"
-            secureTextEntry
-            value={portalPassword}
-            onChangeText={setPortalPassword}
-          />
+          {channel === 'voice' && venueLookupStatus === 'loading' ? (
+            <Text style={styles.suggestHint}>Looking up venues…</Text>
+          ) : null}
+          {channel === 'voice' && venueLookupStatus === 'error' ? (
+            <Text style={styles.suggestHint}>Couldn’t load suggestions. Enter the phone number below.</Text>
+          ) : null}
+          {channel === 'voice' ? (
+            <>
+              <TextInput
+                style={styles.input}
+                placeholder="Venue phone"
+                keyboardType="phone-pad"
+                value={venuePhone}
+                onChangeText={(value) => {
+                  setVenuePhone(value);
+                  setVenuePhoneSource(value.trim() ? 'manual' : null);
+                }}
+              />
+              {venuePhoneSource === 'google' ? (
+                <Text style={styles.fieldHint}>From Google · tap the phone field to change</Text>
+              ) : null}
+            </>
+          ) : (
+            <TextInput
+              style={styles.input}
+              placeholder="Booking website URL"
+              autoCapitalize="none"
+              keyboardType="url"
+              value={targetUrl}
+              onChangeText={setTargetUrl}
+            />
+          )}
+
+          <Text style={styles.sectionTitle}>When?</Text>
+          <TouchableOpacity style={styles.pickerButton} onPress={() => openDatePicker('booking')}>
+            <Text style={targetDate ? styles.pickerButtonText : styles.pickerPlaceholder}>
+              {targetDate
+                ? (dateFromKey(targetDate)?.toLocaleDateString(undefined, {
+                    weekday: 'short',
+                    month: 'long',
+                    day: 'numeric',
+                    year: 'numeric',
+                  }) || targetDate)
+                : 'Choose a date'}
+            </Text>
+          </TouchableOpacity>
+          <Text style={styles.fieldLabel}>Preferred time</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.optionScroller}>
+            {TIME_OPTIONS.map((time) => (
+              <TouchableOpacity
+                key={time}
+                style={[styles.chip, preferredTime === time && styles.chipActive]}
+                onPress={() => setPreferredTime(time)}
+              >
+                <Text style={[styles.chipText, preferredTime === time && styles.chipTextActive]}>{time}</Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+          <Text style={styles.fieldLabel}>If that time isn’t available, try within</Text>
+          <View style={styles.segmentedRow}>
+            {[30, 60, 90].map((minutes) => (
+              <TouchableOpacity
+                key={minutes}
+                style={[styles.segmentBtn, fallbackRadius === minutes && styles.segmentBtnActive]}
+                onPress={() => setFallbackRadius(minutes)}
+              >
+                <Text style={[styles.segmentText, fallbackRadius === minutes && styles.segmentTextActive]}>
+                  {minutes === 60 ? '1 hour' : `${minutes} min`}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+          <View style={styles.stepperRow}>
+            <Text style={styles.fieldLabel}>Party size</Text>
+            <View style={styles.stepper}>
+              <TouchableOpacity
+                accessibilityLabel="Decrease party size"
+                style={styles.stepperButton}
+                onPress={() => setPartySize((size) => Math.max(1, size - 1))}
+              >
+                <Text style={styles.stepperButtonText}>−</Text>
+              </TouchableOpacity>
+              <Text style={styles.stepperValue}>{partySize}</Text>
+              <TouchableOpacity
+                accessibilityLabel="Increase party size"
+                style={styles.stepperButton}
+                onPress={() => setPartySize((size) => Math.min(20, size + 1))}
+              >
+                <Text style={styles.stepperButtonText}>+</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          <TouchableOpacity
+            style={styles.advancedToggle}
+            onPress={() => setShowAdvanced((expanded) => !expanded)}
+          >
+            <Text style={styles.advancedToggleText}>{showAdvanced ? 'Hide' : 'Show'} advanced options</Text>
+          </TouchableOpacity>
+          {showAdvanced ? (
+            <View>
+              <Text style={styles.sectionTitle}>Start</Text>
+              <View style={styles.segmentedRow}>
+                {(['now', 'scheduled'] as const).map((mode) => (
+                  <TouchableOpacity
+                    key={mode}
+                    style={[styles.segmentBtn, triggerMode === mode && styles.segmentBtnActive]}
+                    onPress={() => setTriggerMode(mode)}
+                  >
+                    <Text style={[styles.segmentText, triggerMode === mode && styles.segmentTextActive]}>
+                      {mode === 'now' ? 'Run now' : 'Schedule for…'}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              {triggerMode === 'scheduled' ? (
+                <TouchableOpacity style={styles.pickerButton} onPress={() => openDatePicker('trigger')}>
+                  <Text style={triggerAt ? styles.pickerButtonText : styles.pickerPlaceholder}>
+                    {triggerAt
+                      ? triggerAt.toLocaleString(undefined, {
+                          month: 'short',
+                          day: 'numeric',
+                          year: 'numeric',
+                          hour: 'numeric',
+                          minute: '2-digit',
+                        })
+                      : 'Choose date and time'}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+              {channel === 'web' ? (
+                <>
+                  <Text style={styles.sectionTitle}>Website login (optional)</Text>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Portal username or email"
+                    autoCapitalize="none"
+                    value={portalUsername}
+                    onChangeText={setPortalUsername}
+                  />
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Portal password"
+                    secureTextEntry
+                    value={portalPassword}
+                    onChangeText={setPortalPassword}
+                  />
+                </>
+              ) : null}
+              <Text style={styles.sectionTitle}>Extra details</Text>
+              <TextInput
+                style={[styles.input, styles.multilineInput]}
+                placeholder="Preferences, accessibility needs, or other notes"
+                multiline
+                value={extraDetails}
+                onChangeText={setExtraDetails}
+              />
+            </View>
+          ) : null}
+
+          <View style={styles.contactSection}>
+            <View style={styles.contactHeader}>
+              <Text style={styles.sectionTitle}>Your contact info</Text>
+              {contactCollapsed ? (
+                <TouchableOpacity onPress={() => setContactCollapsed(false)}>
+                  <Text style={styles.advancedToggleText}>Edit</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+            {contactCollapsed ? (
+              <Text style={styles.contactSummary}>{userName} · {userPhone} · {userEmail}</Text>
+            ) : (
+              <>
+                <TextInput style={styles.input} placeholder="Full name" value={userName} onChangeText={setUserName} />
+                <TextInput
+                  style={styles.input}
+                  placeholder="Callback phone"
+                  keyboardType="phone-pad"
+                  value={userPhone}
+                  onChangeText={setUserPhone}
+                />
+                <TextInput
+                  style={styles.input}
+                  placeholder="Email address"
+                  keyboardType="email-address"
+                  autoCapitalize="none"
+                  value={userEmail}
+                  onChangeText={setUserEmail}
+                />
+              </>
+            )}
+          </View>
+
+          <TouchableOpacity style={styles.primaryBtn} onPress={handleReview}>
+            <Text style={styles.primaryBtnText}>Review request</Text>
+          </TouchableOpacity>
         </>
+      ) : (
+        <View style={styles.reviewCard}>
+          <Text style={styles.reviewTitle}>Review your request</Text>
+          <Text style={styles.reviewVenue}>{venueName}</Text>
+          <Text style={styles.reviewText}>{channel === 'voice' ? venuePhone : targetUrl}</Text>
+          <Text style={styles.reviewText}>
+            {dateFromKey(targetDate)?.toLocaleDateString(undefined, {
+              weekday: 'long',
+              month: 'long',
+              day: 'numeric',
+              year: 'numeric',
+            }) || targetDate}
+          </Text>
+          <Text style={styles.reviewText}>
+            {preferredTime} · flexible by {fallbackRadius === 60 ? '1 hour' : `${fallbackRadius} minutes`}
+          </Text>
+          <Text style={styles.reviewText}>Party of {partySize} · {bookingType.replace('_', ' ')}</Text>
+          <Text style={styles.reviewText}>
+            {triggerMode === 'now' || !triggerAt
+              ? 'Starts now'
+              : `Starts ${triggerAt.toLocaleString(undefined, {
+                  month: 'short',
+                  day: 'numeric',
+                  year: 'numeric',
+                  hour: 'numeric',
+                  minute: '2-digit',
+                })}`}
+          </Text>
+          <View style={styles.reviewActions}>
+            <TouchableOpacity style={styles.actionBtnSecondary} onPress={() => setReviewing(false)} disabled={submitting}>
+              <Text style={styles.actionBtnSecondaryText}>Edit</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.primaryBtn} onPress={handleSubmit} disabled={submitting}>
+              {submitting ? (
+                <ActivityIndicator color="#fff" />
+              ) : (
+                <Text style={styles.primaryBtnText}>Confirm and dispatch</Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
       )}
 
-      <Text style={styles.sectionTitle}>4. Date, Time & Party</Text>
-      <View style={styles.row}>
-        <TextInput
-          style={[styles.input, { flex: 1, marginRight: 8 }]}
-          placeholder="YYYY-MM-DD"
-          value={targetDate}
-          onChangeText={setTargetDate}
-        />
-        <TextInput
-          style={[styles.input, { width: 90 }]}
-          placeholder="Party"
-          keyboardType="number-pad"
-          value={partySize}
-          onChangeText={setPartySize}
-        />
-      </View>
-      <View style={styles.row}>
-        <TextInput
-          style={[styles.input, { flex: 1, marginRight: 8 }]}
-          placeholder="Preferred (7:30 PM)"
-          value={preferredTime}
-          onChangeText={setPreferredTime}
-        />
-        <TextInput
-          style={[styles.input, { flex: 1 }]}
-          placeholder="Window (6:30 PM - 8:30 PM)"
-          value={fallbackWindow}
-          onChangeText={setFallbackWindow}
-        />
-      </View>
-      <TextInput
-        style={styles.input}
-        placeholder="Trigger At ISO (Blank = Run Immediately)"
-        autoCapitalize="none"
-        value={triggerAt}
-        onChangeText={setTriggerAt}
-      />
-      <TextInput
-        style={[styles.input, { height: 70 }]}
-        placeholder="Extra Details (Patio, walking, insurance, presale code...)"
-        multiline
-        value={extraDetails}
-        onChangeText={setExtraDetails}
-      />
+      <Modal
+        visible={venueMatches.length > 0}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setVenueMatches([])}
+      >
+        <View style={styles.suggestModalOverlay}>
+          <View style={styles.suggestSheet}>
+            <View style={styles.suggestHeader}>
+              <Text style={styles.suggestTitle}>Choose a venue</Text>
+              <TouchableOpacity onPress={() => setVenueMatches([])}>
+                <Text style={styles.advancedToggleText}>Close</Text>
+              </TouchableOpacity>
+            </View>
+            <FlatList
+              data={venueMatches}
+              keyExtractor={(match, index) => `${match.businessName}-${match.formattedAddress}-${index}`}
+              keyboardShouldPersistTaps="handled"
+              renderItem={({ item }) => (
+                <TouchableOpacity style={styles.suggestItem} onPress={() => applyVenueMatch(item)}>
+                  <Text style={styles.suggestName}>{item.businessName}</Text>
+                  {item.formattedAddress ? (
+                    <Text style={styles.suggestAddr}>{item.formattedAddress}</Text>
+                  ) : null}
+                  {item.phoneNumber ? (
+                    <Text style={styles.suggestPhone}>{item.phoneNumber}</Text>
+                  ) : (
+                    <Text style={styles.suggestAddr}>No phone listed</Text>
+                  )}
+                </TouchableOpacity>
+              )}
+            />
+          </View>
+        </View>
+      </Modal>
 
-      <Text style={styles.sectionTitle}>5. Your Contact Info</Text>
-      <TextInput style={styles.input} placeholder="Full Name" value={userName} onChangeText={setUserName} />
-      <TextInput
-        style={styles.input}
-        placeholder="Callback Phone"
-        keyboardType="phone-pad"
-        value={userPhone}
-        onChangeText={setUserPhone}
-      />
-      <TextInput
-        style={styles.input}
-        placeholder="Email Address"
-        keyboardType="email-address"
-        autoCapitalize="none"
-        value={userEmail}
-        onChangeText={setUserEmail}
-      />
-
-      <TouchableOpacity style={styles.primaryBtn} onPress={handleSubmit} disabled={submitting}>
-        {submitting ? (
-          <ActivityIndicator color="#fff" />
-        ) : (
-          <Text style={styles.primaryBtnText}>Dispatch Concierge</Text>
-        )}
-      </TouchableOpacity>
+      <Modal
+        visible={datePickerFor !== null}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setDatePickerFor(null)}
+      >
+        <View style={styles.pickerModalOverlay}>
+          <View style={styles.calendarSheet}>
+            <View style={styles.calendarHeader}>
+              <TouchableOpacity
+                accessibilityLabel="Previous month"
+                onPress={() => setPickerMonth((month) => new Date(month.getFullYear(), month.getMonth() - 1, 1))}
+              >
+                <Text style={styles.calendarNav}>‹</Text>
+              </TouchableOpacity>
+              <Text style={styles.calendarMonth}>
+                {pickerMonth.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}
+              </Text>
+              <TouchableOpacity
+                accessibilityLabel="Next month"
+                onPress={() => setPickerMonth((month) => new Date(month.getFullYear(), month.getMonth() + 1, 1))}
+              >
+                <Text style={styles.calendarNav}>›</Text>
+              </TouchableOpacity>
+            </View>
+            <View style={styles.calendarGrid}>
+              {['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((day, index) => (
+                <Text key={`${day}-${index}`} style={styles.calendarWeekday}>{day}</Text>
+              ))}
+              {Array.from({ length: 42 }, (_, index) => {
+                const day = index - new Date(pickerMonth.getFullYear(), pickerMonth.getMonth(), 1).getDay() + 1;
+                const daysInMonth = new Date(pickerMonth.getFullYear(), pickerMonth.getMonth() + 1, 0).getDate();
+                if (day < 1 || day > daysInMonth) {
+                  return <View key={`empty-${index}`} style={styles.calendarDay} />;
+                }
+                const date = new Date(pickerMonth.getFullYear(), pickerMonth.getMonth(), day);
+                const selected = dateToKey(date) === dateToKey(pickerDate);
+                const disabled = dateToKey(date) < dateToKey(new Date());
+                return (
+                  <TouchableOpacity
+                    key={dateToKey(date)}
+                    disabled={disabled}
+                    style={[styles.calendarDay, selected && styles.calendarDaySelected, disabled && styles.calendarDayDisabled]}
+                    onPress={() => setPickerDate(date)}
+                  >
+                    <Text style={[
+                      styles.calendarDayText,
+                      selected && styles.calendarDayTextSelected,
+                      disabled && styles.calendarDayTextDisabled,
+                    ]}>{day}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+            {datePickerFor === 'trigger' ? (
+              <>
+                <Text style={styles.fieldLabel}>Start time</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.optionScroller}>
+                  {TIME_OPTIONS.map((time) => (
+                    <TouchableOpacity
+                      key={time}
+                      style={[styles.chip, pickerTime === time && styles.chipActive]}
+                      onPress={() => setPickerTime(time)}
+                    >
+                      <Text style={[styles.chipText, pickerTime === time && styles.chipTextActive]}>{time}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              </>
+            ) : null}
+            <View style={styles.reviewActions}>
+              <TouchableOpacity style={styles.actionBtnSecondary} onPress={() => setDatePickerFor(null)}>
+                <Text style={styles.actionBtnSecondaryText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.primaryBtn, datePickerFor === 'trigger' && !pickerTime && styles.disabledButton]}
+                onPress={savePickedDate}
+                disabled={datePickerFor === 'trigger' && !pickerTime}
+              >
+                <Text style={styles.primaryBtnText}>Use this {datePickerFor === 'trigger' ? 'date and time' : 'date'}</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
@@ -403,15 +818,24 @@ export function BookingsDashboard({ refreshSignal }: { refreshSignal: number }) 
   const [bookings, setBookings] = useState<BookingRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [expandedTranscriptId, setExpandedTranscriptId] = useState<string | null>(null);
+  const requestInFlight = useRef(false);
 
-  const loadBookings = useCallback(async () => {
+  const loadBookings = useCallback(async (quiet = false) => {
+    if (requestInFlight.current) return;
+    requestInFlight.current = true;
     try {
       const res = await apiFetch('/bookings');
       const data = await res.json();
       setBookings(data);
+      setLoadError('');
     } catch (err: any) {
-      Alert.alert('Load Error', err.message || 'Unable to fetch bookings.');
+      const message = err.message || 'Unable to fetch bookings.';
+      setLoadError(message);
+      if (!quiet) Alert.alert('Load Error', message);
     } finally {
+      requestInFlight.current = false;
       setLoading(false);
       setRefreshing(false);
     }
@@ -420,6 +844,16 @@ export function BookingsDashboard({ refreshSignal }: { refreshSignal: number }) 
   useEffect(() => {
     loadBookings();
   }, [loadBookings, refreshSignal]);
+
+  const hasActiveBookings = bookings.some((booking) =>
+    ['scheduled', 'calling', 'retrying'].includes(booking.status.toLowerCase())
+  );
+
+  useEffect(() => {
+    if (!hasActiveBookings) return;
+    const interval = setInterval(() => loadBookings(true), 15000);
+    return () => clearInterval(interval);
+  }, [hasActiveBookings, loadBookings]);
 
   const handleCancel = async (id: string) => {
     try {
@@ -464,6 +898,18 @@ export function BookingsDashboard({ refreshSignal }: { refreshSignal: number }) 
     }
   };
 
+  const handleCheckWithVenue = async (booking: BookingRecord) => {
+    if (!booking.venue_phone) {
+      Alert.alert('Phone Unavailable', 'This booking does not have a venue phone number.');
+      return;
+    }
+    try {
+      await Linking.openURL(`tel:${booking.venue_phone}`);
+    } catch (err: any) {
+      Alert.alert('Unable to Call', err.message || 'Could not open the phone app.');
+    }
+  };
+
   if (loading) {
     return <ActivityIndicator style={{ marginTop: 40 }} size="large" color="#111827" />;
   }
@@ -483,16 +929,28 @@ export function BookingsDashboard({ refreshSignal }: { refreshSignal: number }) 
         />
       }
       ListEmptyComponent={<Text style={styles.emptyText}>No bookings yet. Tap "New Request" to start.</Text>}
+      ListHeaderComponent={loadError ? <Text style={styles.loadError}>{loadError}</Text> : null}
       renderItem={({ item }) => {
         const isConfirmed = item.status === 'confirmed';
         const isCancellable = ['scheduled', 'retrying'].includes(item.status);
+        const statusLabel = getStatusLabel(item.status);
+        const notesIndicateUnconfirmed = item.notes?.toLowerCase().includes('before a confirmation was logged') || false;
+        const needsVenueCheck = item.status === 'completed_unconfirmed' || notesIndicateUnconfirmed;
+        const canRetry = !isConfirmed && !isCancellable && !needsVenueCheck && item.status !== 'cancelled';
         return (
           <View style={styles.card}>
             <View style={styles.cardHeader}>
               <Text style={styles.venueTitle}>{item.venue_name}</Text>
-              <View style={[styles.badge, isConfirmed ? styles.badgeSuccess : styles.badgeNeutral]}>
-                <Text style={[styles.badgeText, isConfirmed && { color: '#065F46' }]}>
-                  {item.status.toUpperCase()}
+              <View style={[
+                styles.badge,
+                isConfirmed ? styles.badgeSuccess : needsVenueCheck ? styles.badgeWarning : styles.badgeNeutral,
+              ]}>
+                <Text style={[
+                  styles.badgeText,
+                  isConfirmed && { color: '#065F46' },
+                  needsVenueCheck && { color: '#92400E' },
+                ]}>
+                  {statusLabel}
                 </Text>
               </View>
             </View>
@@ -507,8 +965,27 @@ export function BookingsDashboard({ refreshSignal }: { refreshSignal: number }) 
             ) : null}
 
             {item.notes ? <Text style={styles.notesText}>{item.notes}</Text> : null}
+            {item.transcript ? (
+              <View style={styles.transcriptContainer}>
+                <TouchableOpacity
+                  onPress={() => setExpandedTranscriptId((id) => id === item.id ? null : item.id)}
+                >
+                  <Text style={styles.transcriptToggle}>
+                    {expandedTranscriptId === item.id ? 'Hide call transcript' : 'View call transcript'}
+                  </Text>
+                </TouchableOpacity>
+                {expandedTranscriptId === item.id ? (
+                  <Text selectable style={styles.transcriptText}>{item.transcript}</Text>
+                ) : null}
+              </View>
+            ) : null}
 
             <View style={styles.actionRow}>
+              {needsVenueCheck && (
+                <TouchableOpacity style={styles.actionBtnWarning} onPress={() => handleCheckWithVenue(item)}>
+                  <Text style={styles.actionBtnWarningText}>Check with venue</Text>
+                </TouchableOpacity>
+              )}
               {isConfirmed && (
                 <TouchableOpacity style={styles.actionBtnPrimary} onPress={() => handleDownloadIcs(item)}>
                   <Text style={styles.actionBtnPrimaryText}>Add to Calendar (.ics)</Text>
@@ -519,7 +996,7 @@ export function BookingsDashboard({ refreshSignal }: { refreshSignal: number }) 
                   <Text style={styles.actionBtnDangerText}>Cancel</Text>
                 </TouchableOpacity>
               )}
-              {!isConfirmed && !isCancellable && (
+              {canRetry && (
                 <TouchableOpacity style={styles.actionBtnSecondary} onPress={() => handleRetry(item.id)}>
                   <Text style={styles.actionBtnSecondaryText}>Retry Now</Text>
                 </TouchableOpacity>
@@ -620,20 +1097,109 @@ const styles = StyleSheet.create({
   chipText: { fontSize: 13, fontWeight: '600', color: '#374151' },
   chipTextActive: { color: '#FFFFFF' },
   suggestHint: { fontSize: 12, color: '#6B7280', marginBottom: 8 },
-  suggestBox: {
+  fieldHint: { fontSize: 12, color: '#6B7280', marginTop: -4, marginBottom: 10 },
+  fieldLabel: { fontSize: 13, fontWeight: '600', color: '#374151', marginBottom: 8 },
+  pickerButton: {
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: '#E5E7EB',
+    borderColor: '#D1D5DB',
     borderRadius: 8,
-    marginBottom: 10,
     paddingHorizontal: 12,
-    paddingTop: 8,
+    paddingVertical: 13,
+    marginBottom: 12,
   },
-  suggestTitle: { fontSize: 12, fontWeight: '700', color: '#6B7280', marginBottom: 4 },
-  suggestItem: { paddingVertical: 8, borderTopWidth: 1, borderTopColor: '#F3F4F6' },
+  pickerButtonText: { fontSize: 15, color: '#111827' },
+  pickerPlaceholder: { fontSize: 15, color: '#6B7280' },
+  optionScroller: { marginBottom: 8 },
+  stepperRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginVertical: 6 },
+  stepper: { flexDirection: 'row', alignItems: 'center', gap: 16 },
+  stepperButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#E5E7EB',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepperButtonText: { fontSize: 22, lineHeight: 25, color: '#111827' },
+  stepperValue: { minWidth: 24, textAlign: 'center', fontSize: 16, fontWeight: '700', color: '#111827' },
+  advancedToggle: { paddingVertical: 12, borderTopWidth: 1, borderTopColor: '#E5E7EB', marginTop: 12 },
+  advancedToggleText: { color: '#1D4ED8', fontSize: 14, fontWeight: '600' },
+  multilineInput: { height: 76, textAlignVertical: 'top' },
+  contactSection: { borderTopWidth: 1, borderTopColor: '#E5E7EB', marginTop: 10, paddingTop: 4 },
+  contactHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  contactSummary: { color: '#4B5563', fontSize: 13, marginBottom: 10 },
+  reviewCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    padding: 16,
+    marginTop: 12,
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+  },
+  reviewTitle: { fontSize: 19, fontWeight: '700', color: '#111827', marginBottom: 14 },
+  reviewVenue: { fontSize: 17, fontWeight: '700', color: '#111827', marginBottom: 4 },
+  reviewText: { fontSize: 14, color: '#4B5563', marginBottom: 8 },
+  reviewActions: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 12 },
+  disabledButton: { opacity: 0.5 },
+  suggestModalOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(17, 24, 39, 0.45)',
+  },
+  suggestSheet: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
+    paddingHorizontal: 16,
+    paddingTop: 18,
+    paddingBottom: 28,
+    maxHeight: '75%',
+  },
+  suggestHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
+  suggestTitle: { fontSize: 16, fontWeight: '700', color: '#111827' },
+  suggestItem: { paddingVertical: 12, borderTopWidth: 1, borderTopColor: '#F3F4F6' },
   suggestName: { fontSize: 14, fontWeight: '600', color: '#111827' },
   suggestAddr: { fontSize: 12, color: '#6B7280', marginTop: 2 },
-  row: { flexDirection: 'row' },
+  suggestPhone: { fontSize: 12, color: '#1D4ED8', marginTop: 3 },
+  pickerModalOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(17, 24, 39, 0.45)',
+  },
+  calendarSheet: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
+    paddingHorizontal: 16,
+    paddingTop: 16,
+    paddingBottom: 28,
+    maxHeight: '90%',
+  },
+  calendarHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
+  calendarNav: { fontSize: 30, color: '#111827', paddingHorizontal: 10 },
+  calendarMonth: { fontSize: 16, fontWeight: '700', color: '#111827' },
+  calendarGrid: { flexDirection: 'row', flexWrap: 'wrap', marginBottom: 12 },
+  calendarWeekday: {
+    width: '14.2857%',
+    textAlign: 'center',
+    paddingVertical: 8,
+    color: '#6B7280',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  calendarDay: {
+    width: '14.2857%',
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 20,
+  },
+  calendarDaySelected: { backgroundColor: '#111827' },
+  calendarDayDisabled: { opacity: 0.45 },
+  calendarDayText: { color: '#111827', fontSize: 14 },
+  calendarDayTextSelected: { color: '#FFFFFF', fontWeight: '700' },
+  calendarDayTextDisabled: { color: '#9CA3AF' },
   input: {
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
@@ -653,6 +1219,7 @@ const styles = StyleSheet.create({
     marginTop: 12,
   },
   primaryBtnText: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
+  loadError: { color: '#991B1B', fontSize: 13, marginBottom: 12 },
   card: {
     backgroundColor: '#FFFFFF',
     borderRadius: 12,
@@ -665,11 +1232,24 @@ const styles = StyleSheet.create({
   venueTitle: { fontSize: 16, fontWeight: '700', color: '#111827', flex: 1, marginRight: 8 },
   badge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 },
   badgeSuccess: { backgroundColor: '#D1FAE5' },
+  badgeWarning: { backgroundColor: '#FEF3C7' },
   badgeNeutral: { backgroundColor: '#F3F4F6' },
   badgeText: { fontSize: 11, fontWeight: '700', color: '#374151' },
   metaText: { fontSize: 13, color: '#4B5563', marginBottom: 4 },
   confText: { fontSize: 13, fontWeight: '700', color: '#065F46', marginBottom: 4 },
   notesText: { fontSize: 13, color: '#6B7280', marginTop: 4 },
+  transcriptContainer: { marginTop: 8 },
+  transcriptToggle: { color: '#1D4ED8', fontSize: 13, fontWeight: '600' },
+  transcriptText: {
+    backgroundColor: '#F9FAFB',
+    borderRadius: 8,
+    color: '#374151',
+    fontSize: 12,
+    lineHeight: 18,
+    marginTop: 8,
+    maxHeight: 260,
+    padding: 10,
+  },
   actionRow: { flexDirection: 'row', gap: 8, marginTop: 12 },
   actionBtnPrimary: { backgroundColor: '#111827', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8 },
   actionBtnPrimaryText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
@@ -677,5 +1257,7 @@ const styles = StyleSheet.create({
   actionBtnSecondaryText: { color: '#111827', fontSize: 13, fontWeight: '600' },
   actionBtnDanger: { backgroundColor: '#FEE2E2', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8 },
   actionBtnDangerText: { color: '#991B1B', fontSize: 13, fontWeight: '600' },
+  actionBtnWarning: { backgroundColor: '#FEF3C7', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8 },
+  actionBtnWarningText: { color: '#92400E', fontSize: 13, fontWeight: '600' },
   emptyText: { textAlign: 'center', color: '#6B7280', marginTop: 40, fontSize: 15 },
 });
