@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   SafeAreaView,
   View,
@@ -39,6 +39,13 @@ export interface BookingRecord {
   ics_base64?: string;
   trigger_at?: string;
   created_at: string;
+}
+
+export interface VenueMatch {
+  businessName: string;
+  phoneNumber: string;
+  formattedAddress: string;
+  mapsUrl: string;
 }
 
 const CATEGORIES = [
@@ -110,6 +117,72 @@ export function CreateBookingForm({
   const [userPhone, setUserPhone] = useState('');
   const [userEmail, setUserEmail] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [venueLookupStatus, setVenueLookupStatus] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
+  const [venueMatches, setVenueMatches] = useState<VenueMatch[]>([]);
+  // Kept for later use (e.g. linking to the venue); not part of the submit payload.
+  const [venueMapsUrl, setVenueMapsUrl] = useState('');
+  const latestVenueName = useRef('');
+  const latestChannel = useRef(channel);
+  const lastLookupQuery = useRef('');
+  latestVenueName.current = venueName;
+  latestChannel.current = channel;
+
+  const runVenueLookup = useCallback(async (rawQuery: string) => {
+    const query = rawQuery.trim();
+    if (query.length < 3 || latestChannel.current !== 'voice') return;
+    if (lastLookupQuery.current === query) return;
+    lastLookupQuery.current = query;
+    setVenueLookupStatus('loading');
+    const isStale = () =>
+      latestVenueName.current.trim() !== query || latestChannel.current !== 'voice';
+    try {
+      const res = await apiFetch('/lookup-venue', {
+        method: 'POST',
+        body: JSON.stringify({ query, regionCode: 'US' }),
+      });
+      const data = await res.json();
+      if (isStale()) return;
+      const results: VenueMatch[] = Array.isArray(data?.results) ? data.results : [];
+      setVenueMatches(results);
+      setVenueLookupStatus('done');
+      const top = results[0];
+      if (top && top.phoneNumber) {
+        // Only fill the phone when the user has not entered one.
+        setVenuePhone((prev) => (prev.trim() ? prev : top.phoneNumber));
+        setVenueMapsUrl((prev) => prev || top.mapsUrl || '');
+      }
+    } catch {
+      // Fail silently; the user can still type the phone number manually.
+      if (isStale()) return;
+      lastLookupQuery.current = '';
+      setVenueMatches([]);
+      setVenueLookupStatus('error');
+    }
+  }, []);
+
+  // Debounced lookup while typing the venue name.
+  useEffect(() => {
+    if (channel !== 'voice' || venueName.trim().length < 3) {
+      lastLookupQuery.current = '';
+      setVenueMatches([]);
+      setVenueLookupStatus('idle');
+      return;
+    }
+    const timer = setTimeout(() => {
+      runVenueLookup(venueName);
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [venueName, channel, runVenueLookup]);
+
+  const applyVenueMatch = (match: VenueMatch) => {
+    // Prevent the name change below from triggering another lookup.
+    lastLookupQuery.current = (match.businessName || '').trim();
+    setVenueName(match.businessName);
+    if (match.phoneNumber) setVenuePhone(match.phoneNumber);
+    setVenueMapsUrl(match.mapsUrl || '');
+    setVenueMatches([]);
+    setVenueLookupStatus('done');
+  };
 
   const handleSubmit = async () => {
     if (!venueName || !userName || !userPhone || !userEmail) {
@@ -198,7 +271,26 @@ export function CreateBookingForm({
         placeholder="Venue / Course / Clinic Name"
         value={venueName}
         onChangeText={setVenueName}
+        onBlur={() => runVenueLookup(venueName)}
       />
+      {channel === 'voice' && venueLookupStatus === 'loading' ? (
+        <Text style={styles.suggestHint}>Looking up venue...</Text>
+      ) : null}
+      {channel === 'voice' && venueMatches.length > 0 ? (
+        <View style={styles.suggestBox}>
+          <Text style={styles.suggestTitle}>Suggested matches</Text>
+          {venueMatches.map((m, idx) => (
+            <TouchableOpacity
+              key={`${m.businessName}-${m.formattedAddress}-${idx}`}
+              style={styles.suggestItem}
+              onPress={() => applyVenueMatch(m)}
+            >
+              <Text style={styles.suggestName}>{m.businessName}</Text>
+              {m.formattedAddress ? <Text style={styles.suggestAddr}>{m.formattedAddress}</Text> : null}
+            </TouchableOpacity>
+          ))}
+        </View>
+      ) : null}
       {channel === 'voice' ? (
         <TextInput
           style={styles.input}
@@ -527,6 +619,20 @@ const styles = StyleSheet.create({
   chipActive: { backgroundColor: '#111827' },
   chipText: { fontSize: 13, fontWeight: '600', color: '#374151' },
   chipTextActive: { color: '#FFFFFF' },
+  suggestHint: { fontSize: 12, color: '#6B7280', marginBottom: 8 },
+  suggestBox: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    borderRadius: 8,
+    marginBottom: 10,
+    paddingHorizontal: 12,
+    paddingTop: 8,
+  },
+  suggestTitle: { fontSize: 12, fontWeight: '700', color: '#6B7280', marginBottom: 4 },
+  suggestItem: { paddingVertical: 8, borderTopWidth: 1, borderTopColor: '#F3F4F6' },
+  suggestName: { fontSize: 14, fontWeight: '600', color: '#111827' },
+  suggestAddr: { fontSize: 12, color: '#6B7280', marginTop: 2 },
   row: { flexDirection: 'row' },
   input: {
     backgroundColor: '#FFFFFF',
