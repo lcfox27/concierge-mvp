@@ -59,6 +59,7 @@ def check(name, ok, detail=""):
 s, h = call("GET", f"{BASE}/health")
 check("health is ok", s == 200 and h.get("status") == "ok", h)
 check("storage is supabase (not in-memory)", isinstance(h, dict) and h.get("database") == "supabase", h)
+check("user-scoped database access is configured", isinstance(h, dict) and h.get("user_scoped_database"), h)
 
 # 2. Log in as a real user
 s, auth = call("POST", f"{SB_URL}/auth/v1/token?grant_type=password",
@@ -71,6 +72,8 @@ print("PASS  Supabase login")
 # 3. Auth boundaries
 s, _ = call("GET", f"{BASE}/bookings")
 check("no credentials -> 401", s == 401, s)
+s, _ = call("GET", f"{BASE}/bookings", {"X-API-Key": "retired-shared-key"})
+check("legacy shared API key -> 401", s == 401, s)
 s, _ = call("GET", f"{BASE}/bookings", {"Authorization": "Bearer not-a-real-token"})
 check("bad token -> 401", s == 401, s)
 
