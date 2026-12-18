@@ -27,6 +27,37 @@ with the caller's access token for RLS-scoped database requests.
 Existing bookings with `user_id = 'admin'` or no owner are intentionally not
 visible to signed-in users; reassign them only after verifying their owner.
 
+## Stripe subscription enforcement
+
+The backend defaults `REQUIRE_SUBSCRIPTION` to `false` so subscriptions can be
+tested before access is restricted. Configure Stripe Checkout and the
+`/webhooks/stripe` endpoint first. Subscribe the endpoint to
+`checkout.session.completed`, `customer.subscription.updated`, and
+`customer.subscription.deleted`.
+
+In Stripe test mode, complete a checkout and verify `/billing/status` reports
+`active`; then cancel the test subscription and verify the status is no longer
+active. Booking dispatch accepts `active` and `trialing` profiles and rejects
+other statuses when enforcement is enabled. Once webhook updates and the
+booking gate have been verified, set `REQUIRE_SUBSCRIPTION=true` in the
+production backend environment and redeploy. Keep it `false` in environments
+where bookings should not require a paid subscription.
+
+## Reservation payment cards
+
+The current Stripe Checkout integration is for Concierge subscriptions. It
+does not save a card with a restaurant or reservation provider. A payment method
+saved to Concierge's Stripe account cannot be transferred to OpenTable, Resy, or
+a venue's payment processor. Do not collect card numbers or CVCs in the app,
+backend, AI prompts, or booking logs.
+
+To satisfy a provider's card-on-file requirement, use that provider's
+authorized integration or its own supported secure card-entry flow, and
+complete card setup before the reservation window. A separate Stripe setup
+flow could save a card only for fees charged by Concierge; it would need clear
+customer consent and an explicit charge-confirmation process. That separate
+flow is not currently implemented.
+
 ## Mobile configuration
 
 The Expo app uses the current Supabase project by default. To target a different

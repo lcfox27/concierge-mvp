@@ -79,3 +79,108 @@ class ApiSecurityTests(unittest.TestCase):
         self.assertEqual(result, [])
         self.assertEqual(captured["headers"]["Authorization"], "Bearer signed-user-token")
         self.assertEqual(captured["headers"]["apikey"], "publishable-key")
+
+
+class StripeSubscriptionWebhookTests(unittest.TestCase):
+    def tearDown(self):
+        app.dependency_overrides.clear()
+
+    def post_webhook(self, event):
+        with (
+            patch.object(main, "STRIPE_WEBHOOK_SECRET", "test-webhook-secret"),
+            patch(
+                "main.stripe.Webhook.construct_event",
+                return_value=event,
+            ),
+        ):
+            return TestClient(app).post(
+                "/webhooks/stripe",
+                content=b"{}",
+                headers={"Stripe-Signature": "test-signature"},
+            )
+
+    def test_completed_checkout_activates_subscription(self):
+        event = {
+            "type": "checkout.session.completed",
+            "data": {
+                "object": {
+                    "client_reference_id": "user-a",
+                    "customer": "cus-a",
+                    "customer_email": "user@example.com",
+                }
+            },
+        }
+        with patch("main.db_upsert_profile", new=AsyncMock()) as upsert:
+            response = self.post_webhook(event)
+
+        self.assertEqual(response.status_code, 200)
+        upsert.assert_awaited_once_with(
+            {
+                "id": "user-a",
+                "email": "user@example.com",
+                "stripe_customer_id": "cus-a",
+                "subscription_status": "active",
+            }
+        )
+
+    def test_subscription_update_persists_current_status(self):
+        profile = {"id": "user-a", "stripe_customer_id": "cus-a"}
+
+        class FakeQuery:
+            def select(self, *_args):
+                return self
+
+            def eq(self, *_args):
+                return self
+
+            def execute(self):
+                return type("Response", (), {"data": [profile]})()
+
+        class FakeSupabase:
+            def table(self, *_args):
+                return FakeQuery()
+
+        event = {
+            "type": "customer.subscription.updated",
+            "data": {"object": {"customer": "cus-a", "status": "trialing"}},
+        }
+        with (
+            patch.object(main, "supabase", FakeSupabase()),
+            patch("main.db_upsert_profile", new=AsyncMock()) as upsert,
+        ):
+            response = self.post_webhook(event)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(profile["subscription_status"], "trialing")
+        upsert.assert_awaited_once_with(profile)
+
+    def test_subscription_deletion_persists_canceled_status(self):
+        profile = {"id": "user-a", "stripe_customer_id": "cus-a"}
+
+        class FakeQuery:
+            def select(self, *_args):
+                return self
+
+            def eq(self, *_args):
+                return self
+
+            def execute(self):
+                return type("Response", (), {"data": [profile]})()
+
+        class FakeSupabase:
+            def table(self, *_args):
+                return FakeQuery()
+
+        event = {
+            "type": "customer.subscription.deleted",
+            "data": {"object": {"customer": "cus-a", "status": "canceled"}},
+        }
+        with (
+            patch.object(main, "supabase", FakeSupabase()),
+            patch("main.db_upsert_profile", new=AsyncMock()) as upsert,
+        ):
+            response = self.post_webhook(event)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(profile["subscription_status"], "canceled")
+        upsert.assert_awaited_once_with(profile)
