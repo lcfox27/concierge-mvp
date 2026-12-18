@@ -35,6 +35,20 @@ values; never add a service-role or backend admin key to Expo configuration.
 Remove `EXPO_PUBLIC_APP_API_KEY` from local and EAS environments; the backend
 no longer accepts it.
 
+## Reservation provider setup
+
+On the first signed-in session, the app shows a setup checklist for Dining,
+Tee times, Classes, Doctors, and Tickets. If a category is not marked ready,
+the app reminds the user the first time they prepare a booking in that
+category. The reminder lists the configured providers and asks users to create
+or sign in to their accounts and add payment details directly with those
+providers. Concierge does not collect card numbers or CVCs, and this checklist
+does not collect provider passwords.
+
+The checklist stores only completion flags in device storage, keyed by the
+signed-in user. It does not verify account or card setup and does not create
+provider integrations; users must use providers' own apps or websites.
+
 ## Get a fresh project
 
 When you're ready, run:

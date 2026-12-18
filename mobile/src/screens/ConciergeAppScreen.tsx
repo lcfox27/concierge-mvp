@@ -25,6 +25,7 @@ import { supabase } from '../lib/supabase';
 
 const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL || 'https://your-domain.up.railway.app';
 const CONTACT_STORAGE_KEY_PREFIX = 'concierge.contact.v1';
+const PROVIDER_SETUP_STORAGE_KEY_PREFIX = 'concierge.provider-setup.v1';
 const TIME_OPTIONS = [
   '9:00 AM', '9:30 AM', '10:00 AM', '10:30 AM', '11:00 AM', '11:30 AM',
   '12:00 PM', '12:30 PM', '1:00 PM', '1:30 PM', '2:00 PM', '2:30 PM',
@@ -117,10 +118,59 @@ export interface VenueMatch {
 const CATEGORIES = [
   { label: 'Dining', value: 'reservation' },
   { label: 'Golf Tee Time', value: 'tee_time' },
-  { label: 'Fitness', value: 'fitness_class' },
+  { label: 'Classes', value: 'fitness_class' },
   { label: 'Doctor', value: 'doctor_appt' },
   { label: 'Tickets', value: 'tickets' },
-];
+] as const;
+
+type BookingCategory = (typeof CATEGORIES)[number]['value'];
+
+const CATEGORY_PROVIDERS: Record<BookingCategory, readonly string[]> = {
+  reservation: ['OpenTable', 'Resy', 'Yelp'],
+  tee_time: ['TeeOff', 'Supreme Golf', 'Lightspeed Golf', 'ForeTees', 'TeeWire'],
+  fitness_class: ['Mindbody', 'Classfit', 'Picktime', 'Setmore', 'Simplybook.me'],
+  doctor_appt: ['Zocdoc', 'Teladoc Health', 'MinuteClinic Virtual Care', 'Doctor on Demand'],
+  tickets: ['TicketSource', 'Square ticketing and events directory'],
+};
+
+interface ProviderSetupProgress {
+  signupPromptSeen: boolean;
+  readyCategories: BookingCategory[];
+  firstBookingPromptedCategories: BookingCategory[];
+}
+
+const EMPTY_PROVIDER_SETUP_PROGRESS: ProviderSetupProgress = {
+  signupPromptSeen: false,
+  readyCategories: [],
+  firstBookingPromptedCategories: [],
+};
+
+function isBookingCategory(value: unknown): value is BookingCategory {
+  return CATEGORIES.some((category) => category.value === value);
+}
+
+function parseProviderSetupProgress(raw: string | null): ProviderSetupProgress {
+  if (!raw) return EMPTY_PROVIDER_SETUP_PROGRESS;
+  const parsed: unknown = JSON.parse(raw);
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('Saved provider setup preferences have an invalid format.');
+  }
+  const record = parsed as Record<string, unknown>;
+  const readCategories = (value: unknown): BookingCategory[] => {
+    if (!Array.isArray(value) || !value.every(isBookingCategory)) {
+      throw new Error('Saved provider setup categories have an invalid format.');
+    }
+    return value;
+  };
+  if (typeof record.signupPromptSeen !== 'boolean') {
+    throw new Error('Saved provider setup preferences have an invalid format.');
+  }
+  return {
+    signupPromptSeen: record.signupPromptSeen,
+    readyCategories: readCategories(record.readyCategories),
+    firstBookingPromptedCategories: readCategories(record.firstBookingPromptedCategories),
+  };
+}
 
 async function apiFetch(path: string, options: RequestInit = {}) {
   const { data, error } = await supabase.auth.getSession();
@@ -174,7 +224,7 @@ export function CreateBookingForm({
   userId: string;
 }) {
   const [channel, setChannel] = useState<'voice' | 'web'>('voice');
-  const [bookingType, setBookingType] = useState('reservation');
+  const [bookingType, setBookingType] = useState<BookingCategory>('reservation');
   const [venueName, setVenueName] = useState('');
   const [venuePhone, setVenuePhone] = useState('');
   const [venuePhoneSource, setVenuePhoneSource] = useState<'google' | 'manual' | null>(null);
@@ -203,7 +253,13 @@ export function CreateBookingForm({
   const [pickerDate, setPickerDate] = useState(new Date());
   const [pickerMonth, setPickerMonth] = useState(new Date());
   const [pickerTime, setPickerTime] = useState('');
+  const [providerSetupProgress, setProviderSetupProgress] = useState(EMPTY_PROVIDER_SETUP_PROGRESS);
+  const [providerSetupLoaded, setProviderSetupLoaded] = useState(false);
+  const [providerSetupMode, setProviderSetupMode] = useState<'signup' | 'first-booking' | null>(null);
+  const [providerSetupCategory, setProviderSetupCategory] = useState<BookingCategory | null>(null);
+  const [selectedSetupCategories, setSelectedSetupCategories] = useState<BookingCategory[]>([]);
   const contactStorageKey = `${CONTACT_STORAGE_KEY_PREFIX}.${userId}`;
+  const providerSetupStorageKey = `${PROVIDER_SETUP_STORAGE_KEY_PREFIX}.${userId}`;
   const latestVenueName = useRef('');
   const latestChannel = useRef(channel);
   const lastLookupQuery = useRef('');
@@ -240,6 +296,91 @@ export function CreateBookingForm({
       active = false;
     };
   }, [contactStorageKey]);
+
+  useEffect(() => {
+    let active = true;
+    const showSetupAfterLoadFailure = (message: string) => {
+      setProviderSetupProgress(EMPTY_PROVIDER_SETUP_PROGRESS);
+      setSelectedSetupCategories([]);
+      setProviderSetupLoaded(true);
+      setProviderSetupMode('signup');
+      Alert.alert('Provider Setup Unavailable', message);
+    };
+    AsyncStorage.getItem(providerSetupStorageKey)
+      .then((stored) => {
+        if (!active) return;
+        try {
+          const progress = parseProviderSetupProgress(stored);
+          setProviderSetupProgress(progress);
+          setSelectedSetupCategories(progress.readyCategories);
+          setProviderSetupLoaded(true);
+          if (!progress.signupPromptSeen) setProviderSetupMode('signup');
+        } catch (error) {
+          showSetupAfterLoadFailure(
+            error instanceof Error ? error.message : 'Saved provider setup preferences could not be read.'
+          );
+        }
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        showSetupAfterLoadFailure(
+          error instanceof Error ? error.message : 'Provider setup preferences could not be loaded.'
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, [providerSetupStorageKey]);
+
+  const saveProviderSetupProgress = async (progress: ProviderSetupProgress): Promise<boolean> => {
+    try {
+      await AsyncStorage.setItem(providerSetupStorageKey, JSON.stringify(progress));
+      setProviderSetupProgress(progress);
+      return true;
+    } catch (error) {
+      Alert.alert(
+        'Provider Setup Not Saved',
+        error instanceof Error ? error.message : 'Provider setup preferences could not be saved.'
+      );
+      return false;
+    }
+  };
+
+  const finishSignupProviderSetup = async (saveSelectedCategories: boolean) => {
+    const progress = {
+      ...providerSetupProgress,
+      signupPromptSeen: true,
+      readyCategories: saveSelectedCategories
+        ? selectedSetupCategories
+        : providerSetupProgress.readyCategories,
+    };
+    await saveProviderSetupProgress(progress);
+    setProviderSetupMode(null);
+  };
+
+  const finishFirstBookingProviderSetup = async (
+    markReady: boolean,
+    continueToReview: boolean
+  ) => {
+    if (!providerSetupCategory) {
+      setProviderSetupMode(null);
+      return;
+    }
+    const category = providerSetupCategory;
+    const progress: ProviderSetupProgress = {
+      ...providerSetupProgress,
+      readyCategories: markReady
+        ? [...new Set([...providerSetupProgress.readyCategories, category])]
+        : providerSetupProgress.readyCategories,
+      firstBookingPromptedCategories: [
+        ...new Set([...providerSetupProgress.firstBookingPromptedCategories, category]),
+      ],
+    };
+    await saveProviderSetupProgress(progress);
+    setProviderSetupMode(null);
+    setProviderSetupCategory(null);
+    if (continueToReview) setReviewing(true);
+  };
 
   useEffect(() => {
     if (!contactInfoLoaded || !contactStorageAvailable) return;
@@ -361,6 +502,18 @@ export function CreateBookingForm({
     }
     if (triggerMode === 'scheduled' && triggerAt && triggerAt <= new Date()) {
       Alert.alert('Invalid Schedule Time', 'Choose a future date and time, or run the request now.');
+      return;
+    }
+    if (!providerSetupLoaded) {
+      Alert.alert('Provider Setup Loading', 'Please wait for provider setup preferences to load.');
+      return;
+    }
+    if (
+      !providerSetupProgress.readyCategories.includes(bookingType) &&
+      !providerSetupProgress.firstBookingPromptedCategories.includes(bookingType)
+    ) {
+      setProviderSetupCategory(bookingType);
+      setProviderSetupMode('first-booking');
       return;
     }
     setReviewing(true);
@@ -834,6 +987,106 @@ export function CreateBookingForm({
           </View>
         </View>
       </Modal>
+
+      <Modal
+        visible={providerSetupMode !== null}
+        transparent
+        animationType="slide"
+        onRequestClose={() => {
+          if (providerSetupMode === 'signup') {
+            void finishSignupProviderSetup(false);
+          } else if (providerSetupMode === 'first-booking') {
+            void finishFirstBookingProviderSetup(false, false);
+          }
+        }}
+      >
+        <View style={styles.setupModalOverlay}>
+          <View style={styles.setupSheet}>
+            <Text style={styles.setupTitle}>
+              {providerSetupMode === 'signup' ? 'Set up provider accounts' : 'Prepare this provider account'}
+            </Text>
+            <Text style={styles.setupDescription}>
+              Create or sign in to these providers directly, keep each login in the provider account or your
+              password manager, and add payment details with the provider when supported. This checklist
+              does not collect provider passwords or card details. Never enter a card number or CVC in Concierge.
+            </Text>
+            <ScrollView style={styles.setupCategoryList}>
+              {CATEGORIES
+                .filter((category) => (
+                  providerSetupMode === 'signup' || category.value === providerSetupCategory
+                ))
+                .map((category) => {
+                  const isReady = providerSetupMode === 'signup'
+                    ? selectedSetupCategories.includes(category.value)
+                    : providerSetupProgress.readyCategories.includes(category.value);
+                  return (
+                    <TouchableOpacity
+                      key={category.value}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: isReady }}
+                      style={styles.setupCategoryCard}
+                      onPress={() => {
+                        if (providerSetupMode === 'signup') {
+                          setSelectedSetupCategories((selected) => (
+                            selected.includes(category.value)
+                              ? selected.filter((value) => value !== category.value)
+                              : [...selected, category.value]
+                          ));
+                        }
+                      }}
+                      disabled={providerSetupMode !== 'signup'}
+                    >
+                      <Text style={styles.setupCategoryTitle}>
+                        {isReady ? '✓ ' : ''}{category.label}
+                      </Text>
+                      <Text style={styles.setupProviderNames}>
+                        {CATEGORY_PROVIDERS[category.value].join(' · ')}
+                      </Text>
+                      {providerSetupMode === 'signup' ? (
+                        <Text style={styles.setupReadyHint}>
+                          {isReady ? 'Account setup marked complete' : 'Tap when you have set these up'}
+                        </Text>
+                      ) : null}
+                    </TouchableOpacity>
+                  );
+                })}
+            </ScrollView>
+            <View style={styles.setupActions}>
+              {providerSetupMode === 'signup' ? (
+                <>
+                  <TouchableOpacity
+                    style={styles.actionBtnSecondary}
+                    onPress={() => { void finishSignupProviderSetup(false); }}
+                  >
+                    <Text style={styles.actionBtnSecondaryText}>Set up later</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.primaryBtn}
+                    onPress={() => { void finishSignupProviderSetup(true); }}
+                  >
+                    <Text style={styles.primaryBtnText}>Continue</Text>
+                  </TouchableOpacity>
+                </>
+              ) : (
+                <>
+                  <TouchableOpacity
+                    style={styles.actionBtnSecondary}
+                    onPress={() => { void finishFirstBookingProviderSetup(false, true); }}
+                  >
+                    <Text style={styles.actionBtnSecondaryText}>Continue without setup</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.primaryBtn}
+                    onPress={() => { void finishFirstBookingProviderSetup(true, true); }}
+                  >
+                    <Text style={styles.primaryBtnText}>Account set up</Text>
+                  </TouchableOpacity>
+                </>
+              )}
+            </View>
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
@@ -1255,6 +1508,35 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
     backgroundColor: 'rgba(17, 24, 39, 0.45)',
   },
+  setupModalOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(17, 24, 39, 0.45)',
+  },
+  setupSheet: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
+    paddingHorizontal: 16,
+    paddingTop: 20,
+    paddingBottom: 28,
+    maxHeight: '85%',
+  },
+  setupTitle: { fontSize: 20, fontWeight: '700', color: '#111827', marginBottom: 8 },
+  setupDescription: { color: '#4B5563', fontSize: 13, lineHeight: 19, marginBottom: 12 },
+  setupCategoryList: { flexGrow: 0 },
+  setupCategoryCard: {
+    backgroundColor: '#F9FAFB',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 8,
+  },
+  setupCategoryTitle: { fontSize: 15, fontWeight: '700', color: '#111827' },
+  setupProviderNames: { color: '#4B5563', fontSize: 13, lineHeight: 18, marginTop: 4 },
+  setupReadyHint: { color: '#1D4ED8', fontSize: 12, marginTop: 6 },
+  setupActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 8 },
   calendarSheet: {
     backgroundColor: '#FFFFFF',
     borderTopLeftRadius: 18,
