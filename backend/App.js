@@ -55,6 +55,7 @@ const CATEGORIES = [
 const SERVICE_PROVIDERS = [
   { id: 'resy', name: 'Resy', category: 'Dining' },
   { id: 'opentable', name: 'OpenTable', category: 'Dining' },
+  { id: 'tock', name: 'Tock', category: 'Dining' },
   { id: 'yelp', name: 'Yelp', category: 'Dining' },
   { id: 'foreup', name: 'ForeUP', category: 'Golf' },
   { id: 'mindbody', name: 'Mindbody', category: 'Classes' },
@@ -518,7 +519,7 @@ export default function App() {
       const payload = {
         user_name: userName,
         user_phone: userPhone,
-        user_email: session?.user?.email || 'guest@example.com',
+        user_email: userEmail || session?.user?.email || 'guest@example.com',
         expo_push_token: expoPushToken || '',
         booking_type: bookingType,
         channel,
