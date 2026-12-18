@@ -127,6 +127,7 @@ export default function App() {
   const [extraDetails, setExtraDetails] = useState('');
   const [userName, setUserName] = useState('');
   const [userPhone, setUserPhone] = useState('');
+  const [profileUserId, setProfileUserId] = useState(null);
   const [profileLoaded, setProfileLoaded] = useState(false);
   const [profileSaving, setProfileSaving] = useState(false);
   const [triggerAt, setTriggerAt] = useState('');
@@ -140,6 +141,7 @@ export default function App() {
 
   const notificationListener = useRef();
   const responseListener = useRef();
+  const profileReady = profileLoaded && profileUserId === session?.user?.id;
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session: currentSession } }) => {
@@ -157,42 +159,48 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!session?.user?.id || !session.access_token) {
-      setUserName('');
-      setUserPhone('');
-      setProfileLoaded(false);
-      return;
-    }
-
     let active = true;
-    setUserName('');
-    setUserPhone('');
-    setProfileLoaded(false);
-    fetch(`${BACKEND_URL}/profile`, {
-      headers: { Authorization: `Bearer ${session.access_token}` },
-    })
-      .then(async (response) => {
+    const userId = session?.user?.id;
+    const accessToken = session?.access_token;
+
+    Promise.resolve().then(async () => {
+      if (!userId || !accessToken) {
+        if (active) {
+          setUserName('');
+          setUserPhone('');
+          setProfileUserId(null);
+          setProfileLoaded(false);
+        }
+        return;
+      }
+
+      setProfileLoaded(false);
+      try {
+        const response = await fetch(`${BACKEND_URL}/profile`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
         if (!response.ok) throw new Error('Saved contact info could not be loaded.');
-        return response.json();
-      })
-      .then((profile) => {
+        const profile = await response.json();
         if (!active) return;
         setUserName(profile.user_name || '');
         setUserPhone(profile.user_phone || '');
-      })
-      .catch((error) => {
+        setProfileUserId(userId);
+      } catch (error) {
         if (active) {
+          setUserName('');
+          setUserPhone('');
+          setProfileUserId(userId);
           Alert.alert('Contact Info Unavailable', error.message);
         }
-      })
-      .finally(() => {
+      } finally {
         if (active) setProfileLoaded(true);
-      });
+      }
+    });
 
     return () => {
       active = false;
     };
-  }, [session?.user?.id]);
+  }, [session?.user?.id, session?.access_token]);
 
   useEffect(() => {
     const userId = session?.user?.id;
@@ -311,7 +319,7 @@ export default function App() {
   };
 
   const saveContactProfile = async () => {
-    if (!session?.access_token) return;
+    if (!session?.access_token || !profileReady) return;
     setProfileSaving(true);
     try {
       const response = await fetch(`${BACKEND_URL}/profile`, {
@@ -326,6 +334,7 @@ export default function App() {
       if (!response.ok) throw new Error(data.detail || 'Contact info could not be saved.');
       setUserName(data.user_name || '');
       setUserPhone(data.user_phone || '');
+      setProfileUserId(session.user.id);
       Alert.alert('Contact Info Saved', 'Your name and phone will be filled in for future bookings.');
     } catch (error) {
       Alert.alert('Contact Info Not Saved', error.message);
@@ -507,7 +516,7 @@ export default function App() {
   };
 
   const submitBooking = async (allowNoAlerts = false, skipProviderSetupPrompt = false) => {
-    if (!profileLoaded) {
+    if (!profileReady) {
       Alert.alert('Contact Info Loading', 'Please wait for your saved contact info to load.');
       return;
     }
@@ -912,22 +921,22 @@ export default function App() {
       <TextInput
         style={styles.input}
         placeholder="Full Name (e.g., Mr. Fox)"
-        value={userName}
+        value={profileReady ? userName : ''}
         onChangeText={setUserName}
-        editable={profileLoaded && !profileSaving}
+        editable={profileReady && !profileSaving}
       />
       <TextInput
         style={styles.input}
         placeholder="Callback Phone (+13134505955)"
-        value={userPhone}
+        value={profileReady ? userPhone : ''}
         onChangeText={setUserPhone}
         keyboardType="phone-pad"
-        editable={profileLoaded && !profileSaving}
+        editable={profileReady && !profileSaving}
       />
       <TouchableOpacity
         style={[styles.setupSecondaryBtn, (!profileLoaded || profileSaving) && { opacity: 0.6 }]}
         onPress={saveContactProfile}
-        disabled={!profileLoaded || profileSaving}
+        disabled={!profileReady || profileSaving}
       >
         <Text style={styles.setupSecondaryText}>
           {profileSaving ? 'Saving...' : 'Save Contact Info'}
