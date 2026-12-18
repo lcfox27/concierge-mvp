@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   StyleSheet,
   Text,
@@ -16,7 +16,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createClient } from '@supabase/supabase-js';
 import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
-import * as FileSystem from 'expo-file-system';
+import { AndroidImportance } from 'expo-notifications';
+import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import * as WebBrowser from 'expo-web-browser';
 
@@ -210,7 +211,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [session?.user?.id, session?.access_token]);
+  }, [session?.user?.id, session?.user?.email, session?.access_token]);
 
   // Email links (confirm signup, reset password) open the app with tokens in the URL.
   useEffect(() => {
@@ -227,7 +228,7 @@ export default function App() {
     return () => sub.remove();
   }, []);
 
-  const fetchBookings = async (activeSession = session) => {
+  const fetchBookings = useCallback(async (activeSession = session) => {
     if (!activeSession?.access_token) return;
     try {
       const res = await fetch(`${BACKEND_URL}/bookings`, {
@@ -237,12 +238,42 @@ export default function App() {
         const data = await res.json();
         setBookings(Array.isArray(data) ? data : []);
       }
-    } catch (e) {}
-  };
+    } catch (_error) {}
+  }, [session]);
+
+  const handleOpenIcsFile = useCallback(async (icsBase64, bookingId = 'booking') => {
+    try {
+      const fileUri = `${FileSystem.cacheDirectory}concierge_${bookingId}.ics`;
+      await FileSystem.writeAsStringAsync(fileUri, icsBase64, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+      const canShare = await Sharing.isAvailableAsync();
+      if (canShare) {
+        await Sharing.shareAsync(fileUri, {
+          mimeType: 'text/calendar',
+          dialogTitle: 'Add Event to Calendar',
+          UTI: 'com.apple.ical.ics',
+        });
+      }
+    } catch (_error) {
+      Alert.alert('Calendar Error', 'Could not open the .ics calendar invite.');
+    }
+  }, []);
+
+  const promptSaveCalendar = useCallback((icsBase64, bookingId) => {
+    Alert.alert(
+      'Confirmed!',
+      'Would you like to add this event to your calendar now?',
+      [
+        { text: 'Later', style: 'cancel' },
+        { text: 'Add to Calendar', onPress: () => handleOpenIcsFile(icsBase64, bookingId) },
+      ]
+    );
+  }, [handleOpenIcsFile]);
 
   useEffect(() => {
     if (!session) {
-      setBookings([]);
+      Promise.resolve().then(() => setBookings([]));
       return;
     }
 
@@ -274,7 +305,7 @@ export default function App() {
       notificationListener.current?.remove();
       responseListener.current?.remove();
     };
-  }, [session]);
+  }, [session, fetchBookings, promptSaveCalendar, handleOpenIcsFile]);
 
   const handleSelectCategory = (catId) => {
     setBookingType(catId);
