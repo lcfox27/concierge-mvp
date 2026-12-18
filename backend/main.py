@@ -367,7 +367,10 @@ class BookingRequest(BaseModel):
 PROFILE_PROVIDER_IDS = {
     "resy",
     "opentable",
+<<<<<<< HEAD
     "tock",
+=======
+>>>>>>> 580a379 (mods for sign in with apple or google & new file)
     "yelp",
     "foreup",
     "mindbody",
@@ -893,25 +896,38 @@ async def health_check():
     }
 
 @app.get("/profile")
+<<<<<<< HEAD
 async def get_profile(user: AuthenticatedUser = Depends(get_current_user_id)):
     profile = await db_get_profile(user.user_id) or {}
+=======
+async def get_profile(user_id: str = Depends(get_current_user_id)):
+    profile = await db_get_profile(user_id) or {}
+>>>>>>> 580a379 (mods for sign in with apple or google & new file)
     return {
         "user_name": profile.get("user_name") or "",
         "user_email": profile.get("user_email") or "",
         "user_phone": profile.get("user_phone") or "",
         "providers_using": profile.get("providers_using") or [],
         "providers_interested": profile.get("providers_interested") or [],
+<<<<<<< HEAD
         "profile_setup_complete": bool(profile.get("profile_setup_complete", False)),
+=======
+>>>>>>> 580a379 (mods for sign in with apple or google & new file)
     }
 
 @app.put("/profile")
 async def update_profile(
     req: ProfileUpdate,
+<<<<<<< HEAD
     user: AuthenticatedUser = Depends(get_current_user_id),
+=======
+    user_id: str = Depends(get_current_user_id),
+>>>>>>> 580a379 (mods for sign in with apple or google & new file)
 ):
     providers_using = list(dict.fromkeys(req.providers_using))
     providers_interested = list(dict.fromkeys(req.providers_interested))
     selected_providers = set(providers_using + providers_interested)
+<<<<<<< HEAD
     if selected_providers - PROFILE_PROVIDER_IDS:
         raise HTTPException(status_code=422, detail="Unknown booking provider selected")
     if set(providers_using) & set(providers_interested):
@@ -922,11 +938,22 @@ async def update_profile(
     profile = {
         "id": user.user_id,
         "updated_at": datetime.now(timezone.utc).isoformat(),
+=======
+    invalid_providers = selected_providers - PROFILE_PROVIDER_IDS
+    if invalid_providers:
+        raise HTTPException(status_code=422, detail="Unknown booking provider selected")
+    if set(providers_using) & set(providers_interested):
+        raise HTTPException(status_code=422, detail="A provider cannot be both in use and only interested")
+
+    profile = {
+        "id": user_id,
+>>>>>>> 580a379 (mods for sign in with apple or google & new file)
         "user_name": req.user_name.strip(),
         "user_email": req.user_email.strip(),
         "user_phone": req.user_phone.strip(),
         "providers_using": providers_using,
         "providers_interested": providers_interested,
+<<<<<<< HEAD
         "profile_setup_complete": True,
     }
     await db_upsert_profile(profile)
@@ -938,6 +965,11 @@ async def update_profile(
         "providers_interested": profile["providers_interested"],
         "profile_setup_complete": True,
     }
+=======
+    }
+    await db_upsert_profile(profile)
+    return {key: value for key, value in profile.items() if key != "id"}
+>>>>>>> 580a379 (mods for sign in with apple or google & new file)
 
 @app.post("/bookings")
 async def create_booking(

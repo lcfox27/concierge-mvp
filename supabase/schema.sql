@@ -54,8 +54,12 @@ alter table public.profiles
   add column if not exists user_email text default '',
   add column if not exists user_phone text default '',
   add column if not exists providers_using jsonb not null default '[]'::jsonb,
+<<<<<<< HEAD
   add column if not exists providers_interested jsonb not null default '[]'::jsonb,
   add column if not exists profile_setup_complete boolean not null default false;
+=======
+  add column if not exists providers_interested jsonb not null default '[]'::jsonb;
+>>>>>>> 580a379 (mods for sign in with apple or google & new file)
 
 create index if not exists profiles_stripe_customer_idx on public.profiles (stripe_customer_id);
 
