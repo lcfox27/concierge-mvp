@@ -1,5 +1,8 @@
 # concierge-mvp
 
+See [ARCHITECTURE.md](./ARCHITECTURE.md) for the application component,
+integration, and booking-processing diagrams.
+
 ## Authenticated API
 
 The mobile app signs users in with Supabase Auth and sends the user's access
