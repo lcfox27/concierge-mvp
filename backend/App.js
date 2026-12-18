@@ -317,6 +317,23 @@ export default function App() {
       setAuthBusy(false);
     }
   };
+      <Text style={styles.authDivider}>or continue with</Text>
+      <View style={styles.socialAuthRow}>
+        <TouchableOpacity
+          style={[styles.socialAuthBtn, authBusy && { opacity: 0.6 }]}
+          onPress={() => handleOAuthSignIn('apple')}
+          disabled={authBusy}
+        >
+          <Text style={styles.socialAuthText}>Apple</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.socialAuthBtn, authBusy && { opacity: 0.6 }]}
+          onPress={() => handleOAuthSignIn('google')}
+          disabled={authBusy}
+        >
+          <Text style={styles.socialAuthText}>Google</Text>
+        </TouchableOpacity>
+      </View>
 
   const handleOAuthSignIn = async (provider) => {
     setAuthBusy(true);
@@ -715,6 +732,13 @@ export default function App() {
         <TouchableOpacity style={styles.vipBtn} onPress={startFoundingCheckout}>
           <Text style={styles.vipBtnText}>Founding $99/yr</Text>
         </TouchableOpacity>
+        <TouchableOpacity
+          style={styles.profileBtn}
+          onPress={() => setProfileModalVisible(true)}
+          disabled={!profileLoaded}
+        >
+          <Text style={styles.profileBtnText}>Profile</Text>
+        </TouchableOpacity>
         <TouchableOpacity style={styles.logoutBtn} onPress={handleSignOut}>
           <Text style={styles.logoutText}>Out</Text>
         </TouchableOpacity>
@@ -855,9 +879,17 @@ export default function App() {
       <Text style={styles.sectionTitle}>Your Contact Info (Used on Booking)</Text>
       <TextInput
         style={styles.input}
-        placeholder="Full Name (e.g., Mr. Fox)"
+        placeholder="Full name"
         value={userName}
         onChangeText={setUserName}
+      />
+      <TextInput
+        style={styles.input}
+        placeholder="Contact email"
+        value={userEmail}
+        onChangeText={setUserEmail}
+        keyboardType="email-address"
+        autoCapitalize="none"
       />
       <TextInput
         style={styles.input}
