@@ -16,7 +16,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from fastapi import FastAPI, HTTPException, Request, Depends, Header
 from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from ics import Calendar, Event
 from dotenv import load_dotenv
@@ -273,6 +273,25 @@ class BookingRequest(BaseModel):
     party_size: int = 1
     extra_details: Optional[str] = ""
     trigger_at: Optional[datetime] = None
+
+PROFILE_PROVIDER_IDS = {
+    "resy",
+    "opentable",
+    "yelp",
+    "foreup",
+    "mindbody",
+    "teladoc",
+    "zocdoc",
+    "ticketsource",
+    "ticketmaster",
+}
+
+class ProfileUpdate(BaseModel):
+    user_name: str = Field(max_length=120)
+    user_email: str = Field(max_length=254)
+    user_phone: str = Field(max_length=40)
+    providers_using: list[str] = Field(default_factory=list, max_length=20)
+    providers_interested: list[str] = Field(default_factory=list, max_length=20)
 
 class BusinessPhoneLookupRequest(BaseModel):
     phoneNumber: str
@@ -782,6 +801,42 @@ async def health_check():
         "stripe": bool(STRIPE_SECRET_KEY),
         "encryption": bool(fernet),
     }
+
+@app.get("/profile")
+async def get_profile(user_id: str = Depends(get_current_user_id)):
+    profile = await db_get_profile(user_id) or {}
+    return {
+        "user_name": profile.get("user_name") or "",
+        "user_email": profile.get("user_email") or "",
+        "user_phone": profile.get("user_phone") or "",
+        "providers_using": profile.get("providers_using") or [],
+        "providers_interested": profile.get("providers_interested") or [],
+    }
+
+@app.put("/profile")
+async def update_profile(
+    req: ProfileUpdate,
+    user_id: str = Depends(get_current_user_id),
+):
+    providers_using = list(dict.fromkeys(req.providers_using))
+    providers_interested = list(dict.fromkeys(req.providers_interested))
+    selected_providers = set(providers_using + providers_interested)
+    invalid_providers = selected_providers - PROFILE_PROVIDER_IDS
+    if invalid_providers:
+        raise HTTPException(status_code=422, detail="Unknown booking provider selected")
+    if set(providers_using) & set(providers_interested):
+        raise HTTPException(status_code=422, detail="A provider cannot be both in use and only interested")
+
+    profile = {
+        "id": user_id,
+        "user_name": req.user_name.strip(),
+        "user_email": req.user_email.strip(),
+        "user_phone": req.user_phone.strip(),
+        "providers_using": providers_using,
+        "providers_interested": providers_interested,
+    }
+    await db_upsert_profile(profile)
+    return {key: value for key, value in profile.items() if key != "id"}
 
 @app.post("/bookings")
 async def create_booking(
