@@ -277,6 +277,7 @@ class BookingRequest(BaseModel):
 PROFILE_PROVIDER_IDS = {
     "resy",
     "opentable",
+    "tock",
     "yelp",
     "foreup",
     "mindbody",
