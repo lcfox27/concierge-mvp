@@ -317,23 +317,6 @@ export default function App() {
       setAuthBusy(false);
     }
   };
-      <Text style={styles.authDivider}>or continue with</Text>
-      <View style={styles.socialAuthRow}>
-        <TouchableOpacity
-          style={[styles.socialAuthBtn, authBusy && { opacity: 0.6 }]}
-          onPress={() => handleOAuthSignIn('apple')}
-          disabled={authBusy}
-        >
-          <Text style={styles.socialAuthText}>Apple</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.socialAuthBtn, authBusy && { opacity: 0.6 }]}
-          onPress={() => handleOAuthSignIn('google')}
-          disabled={authBusy}
-        >
-          <Text style={styles.socialAuthText}>Google</Text>
-        </TouchableOpacity>
-      </View>
 
   const handleOAuthSignIn = async (provider) => {
     setAuthBusy(true);
@@ -700,6 +683,24 @@ export default function App() {
               {authBusy ? 'Please wait...' : authMode === 'signin' ? 'Sign In' : 'Create Account'}
             </Text>
           </TouchableOpacity>
+
+          <Text style={styles.authDivider}>or continue with</Text>
+          <View style={styles.socialAuthRow}>
+            <TouchableOpacity
+              style={[styles.socialAuthBtn, authBusy && { opacity: 0.6 }]}
+              onPress={() => handleOAuthSignIn('apple')}
+              disabled={authBusy}
+            >
+              <Text style={styles.socialAuthText}>Apple</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.socialAuthBtn, authBusy && { opacity: 0.6 }]}
+              onPress={() => handleOAuthSignIn('google')}
+              disabled={authBusy}
+            >
+              <Text style={styles.socialAuthText}>Google</Text>
+            </TouchableOpacity>
+          </View>
 
           {authMode === 'signin' && (
             <TouchableOpacity onPress={handleForgotPassword} style={styles.switchAuthBtn} disabled={authBusy}>
