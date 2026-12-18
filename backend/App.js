@@ -6,6 +6,7 @@ import {
   TextInput,
   TouchableOpacity,
   ScrollView,
+  Modal,
   Alert,
   Platform,
   Linking,
@@ -17,10 +18,12 @@ import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
 import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
+import * as WebBrowser from 'expo-web-browser';
 
 const BACKEND_URL = 'https://concierge-mvp-production.up.railway.app';
 const SUPABASE_URL = 'https://dlzazepetcujlejyallw.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_uWb4Q61erccFqoXE7Xc5ig_nYeMW1Wk';
+const AUTH_REDIRECT_URL = 'conciergemvp://auth/callback';
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
   auth: {
@@ -48,14 +51,54 @@ const CATEGORIES = [
   { id: 'event tickets', label: 'Tickets' },
 ];
 
-// Parses a Supabase auth link such as conciergemvp://reset#access_token=...&refresh_token=...&type=recovery
+const SERVICE_PROVIDERS = [
+  { id: 'resy', name: 'Resy', category: 'Dining' },
+  { id: 'opentable', name: 'OpenTable', category: 'Dining' },
+  { id: 'yelp', name: 'Yelp', category: 'Dining' },
+  { id: 'foreup', name: 'ForeUP', category: 'Golf' },
+  { id: 'mindbody', name: 'Mindbody', category: 'Classes' },
+  { id: 'teladoc', name: 'Teladoc', category: 'Doctors' },
+  { id: 'zocdoc', name: 'Zocdoc', category: 'Doctors' },
+  { id: 'ticketsource', name: 'TicketSource', category: 'Tickets' },
+  { id: 'ticketmaster', name: 'Ticketmaster', category: 'Tickets' },
+];
+
+WebBrowser.maybeCompleteAuthSession();
+
+// Parses either Supabase PKCE callback URLs or email links with token fragments.
 function parseAuthLink(url) {
-  if (!url || !url.includes('#')) return null;
+  if (!url) return null;
   const params = {};
-  url.split('#')[1].split('&').forEach((pair) => {
+  const query = url.split('?')[1]?.split('#')[0] || '';
+  const fragment = url.split('#')[1] || '';
+  `${query}&${fragment}`.split('&').forEach((pair) => {
     const [k, v = ''] = pair.split('=');
     if (k) params[decodeURIComponent(k)] = decodeURIComponent(v.replace(/\+/g, ' '));
   });
+  return Object.keys(params).length ? params : null;
+}
+
+const handledAuthCodes = new Set();
+
+async function completeAuthLink(url) {
+  const params = parseAuthLink(url);
+  if (!params) return null;
+  if (params.error_description) throw new Error(params.error_description);
+
+  if (params.code && !handledAuthCodes.has(params.code)) {
+    handledAuthCodes.add(params.code);
+    const { error } = await supabase.auth.exchangeCodeForSession(params.code);
+    if (error) {
+      handledAuthCodes.delete(params.code);
+      throw error;
+    }
+  } else if (params.access_token && params.refresh_token) {
+    const { error } = await supabase.auth.setSession({
+      access_token: params.access_token,
+      refresh_token: params.refresh_token,
+    });
+    if (error) throw error;
+  }
   return params;
 }
 
@@ -83,13 +126,20 @@ export default function App() {
   const [partySize, setPartySize] = useState('2');
   const [extraDetails, setExtraDetails] = useState('');
   const [userName, setUserName] = useState('');
+  const [userEmail, setUserEmail] = useState('');
   const [userPhone, setUserPhone] = useState('');
+  const [providersUsing, setProvidersUsing] = useState([]);
+  const [providersInterested, setProvidersInterested] = useState([]);
+  const [profileLoaded, setProfileLoaded] = useState(false);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileModalVisible, setProfileModalVisible] = useState(false);
   const [triggerAt, setTriggerAt] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [bookings, setBookings] = useState([]);
 
   const notificationListener = useRef();
   const responseListener = useRef();
+  const profilePromptedUser = useRef(null);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session: currentSession } }) => {
@@ -106,25 +156,70 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    const userId = session?.user?.id;
+    const accessToken = session?.access_token;
+
+    Promise.resolve().then(async () => {
+      if (!userId || !accessToken) {
+        if (active) {
+          setUserName('');
+          setUserEmail('');
+          setUserPhone('');
+          setProvidersUsing([]);
+          setProvidersInterested([]);
+          setProfileLoaded(false);
+          setProfileModalVisible(false);
+        }
+        return;
+      }
+
+      setProfileLoaded(false);
+      try {
+        const response = await fetch(`${BACKEND_URL}/profile`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        const profile = await response.json();
+        if (!response.ok) throw new Error(profile.detail || 'Saved profile could not be loaded.');
+        if (!active) return;
+
+        const email = profile.user_email || session.user?.email || '';
+        setUserName(profile.user_name || '');
+        setUserEmail(email);
+        setUserPhone(profile.user_phone || '');
+        setProvidersUsing(profile.providers_using || []);
+        setProvidersInterested(profile.providers_interested || []);
+        setProfileLoaded(true);
+
+        if (
+          (!profile.user_name || !profile.user_phone || !email)
+          && profilePromptedUser.current !== userId
+        ) {
+          profilePromptedUser.current = userId;
+          setProfileModalVisible(true);
+        }
+      } catch (error) {
+        if (active) {
+          setProfileLoaded(true);
+          Alert.alert('Profile Unavailable', error.message);
+        }
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [session?.user?.id, session?.access_token]);
+
   // Email links (confirm signup, reset password) open the app with tokens in the URL.
   useEffect(() => {
     const handleUrl = async (url) => {
-      const params = parseAuthLink(url);
-      if (!params) return;
-      if (params.error_description) {
-        Alert.alert('Link problem', params.error_description);
-        return;
-      }
-      if (params.access_token && params.refresh_token) {
-        const { error } = await supabase.auth.setSession({
-          access_token: params.access_token,
-          refresh_token: params.refresh_token,
-        });
-        if (error) {
-          Alert.alert('Link problem', error.message);
-          return;
-        }
-        if (params.type === 'recovery') setRecoveryMode(true);
+      try {
+        const params = await completeAuthLink(url);
+        if (params?.type === 'recovery') setRecoveryMode(true);
+      } catch (error) {
+        Alert.alert('Link problem', error.message);
       }
     };
     Linking.getInitialURL().then(handleUrl).catch(() => {});
@@ -221,6 +316,83 @@ export default function App() {
     } finally {
       setAuthBusy(false);
     }
+  };
+
+  const handleOAuthSignIn = async (provider) => {
+    setAuthBusy(true);
+    try {
+      const { data, error } = await supabase.auth.signInWithOAuth({
+        provider,
+        options: { redirectTo: AUTH_REDIRECT_URL, skipBrowserRedirect: true },
+      });
+      if (error) throw error;
+      if (!data.url) throw new Error('The sign-in provider did not return an authorization URL.');
+
+      const result = await WebBrowser.openAuthSessionAsync(data.url, AUTH_REDIRECT_URL);
+      if (result.type === 'success') {
+        const params = await completeAuthLink(result.url);
+        if (params?.error) throw new Error(params.error_description || 'Sign-in was not completed.');
+      }
+    } catch (error) {
+      Alert.alert('Sign-In Error', error.message || 'Could not sign in with this provider.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const saveProfile = async () => {
+    if (!session?.access_token) return;
+    if (!userName.trim() || !userEmail.trim() || !userPhone.trim()) {
+      Alert.alert('Complete Your Contact Info', 'Enter your name, email, and phone number to continue.');
+      return;
+    }
+
+    setProfileSaving(true);
+    try {
+      const response = await fetch(`${BACKEND_URL}/profile`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({
+          user_name: userName.trim(),
+          user_email: userEmail.trim(),
+          user_phone: userPhone.trim(),
+          providers_using: providersUsing,
+          providers_interested: providersInterested,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || 'Your profile could not be saved.');
+      setUserName(data.user_name || '');
+      setUserEmail(data.user_email || '');
+      setUserPhone(data.user_phone || '');
+      setProvidersUsing(data.providers_using || []);
+      setProvidersInterested(data.providers_interested || []);
+      profilePromptedUser.current = session.user.id;
+      setProfileModalVisible(false);
+      Alert.alert('Profile Saved', 'Your contact details will be used to prefill future bookings.');
+    } catch (error) {
+      Alert.alert('Profile Not Saved', error.message || 'Your profile could not be saved.');
+    } finally {
+      setProfileSaving(false);
+    }
+  };
+
+  const setProviderPreference = (providerId, preference) => {
+    if (preference === 'using') {
+      setProvidersUsing((current) => current.includes(providerId)
+        ? current.filter((id) => id !== providerId)
+        : [...current, providerId]);
+      setProvidersInterested((current) => current.filter((id) => id !== providerId));
+      return;
+    }
+
+    setProvidersInterested((current) => current.includes(providerId)
+      ? current.filter((id) => id !== providerId)
+      : [...current, providerId]);
+    setProvidersUsing((current) => current.filter((id) => id !== providerId));
   };
 
   const handleForgotPassword = async () => {
