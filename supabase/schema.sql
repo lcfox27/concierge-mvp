@@ -61,28 +61,28 @@ alter table public.profiles enable row level security;
 drop policy if exists bookings_select_own on public.bookings;
 create policy bookings_select_own
   on public.bookings for select to authenticated
-  using ((select auth.uid()::text) = user_id);
+  using ((select auth.uid()::text) = user_id::text);
 
 drop policy if exists bookings_insert_own on public.bookings;
 create policy bookings_insert_own
   on public.bookings for insert to authenticated
-  with check ((select auth.uid()::text) = user_id);
+  with check ((select auth.uid()::text) = user_id::text);
 
 drop policy if exists profiles_select_own on public.profiles;
 create policy profiles_select_own
   on public.profiles for select to authenticated
-  using ((select auth.uid()::text) = id);
+  using ((select auth.uid()::text) = id::text);
 
 drop policy if exists profiles_insert_own on public.profiles;
 create policy profiles_insert_own
   on public.profiles for insert to authenticated
-  with check ((select auth.uid()::text) = id);
+  with check ((select auth.uid()::text) = id::text);
 
 drop policy if exists profiles_update_own on public.profiles;
 create policy profiles_update_own
   on public.profiles for update to authenticated
-  using ((select auth.uid()::text) = id)
-  with check ((select auth.uid()::text) = id);
+  using ((select auth.uid()::text) = id::text)
+  with check ((select auth.uid()::text) = id::text);
 
 revoke all on public.bookings from anon, authenticated;
 revoke all on public.profiles from anon, authenticated;
