@@ -6,6 +6,7 @@ import {
   TextInput,
   TouchableOpacity,
   ScrollView,
+  Modal,
   Alert,
   Platform,
   Linking,
@@ -42,11 +43,53 @@ Notifications.setNotificationHandler({
 
 const CATEGORIES = [
   { id: 'dinner reservation', label: 'Dining' },
-  { id: 'golf tee time', label: 'Golf' },
+  { id: 'golf tee time', label: 'Tee times' },
   { id: 'fitness class', label: 'Classes' },
   { id: 'doctor appointment', label: 'Doctors' },
   { id: 'event tickets', label: 'Tickets' },
 ];
+
+const PROVIDER_SETUP_STORAGE_KEY_PREFIX = 'concierge.provider-setup.v1';
+const CATEGORY_PROVIDERS = {
+  'dinner reservation': ['OpenTable', 'Resy', 'Yelp'],
+  'golf tee time': ['TeeOff', 'Supreme Golf', 'Lightspeed Golf', 'ForeTees', 'TeeWire'],
+  'fitness class': ['Mindbody', 'Classfit', 'Picktime', 'Setmore', 'Simplybook.me'],
+  'doctor appointment': ['Zocdoc', 'Teladoc Health', 'MinuteClinic Virtual Care', 'Doctor on Demand'],
+  'event tickets': ['TicketSource', 'Square ticketing and events directory'],
+};
+const EMPTY_PROVIDER_SETUP_PROGRESS = {
+  signupPromptSeen: false,
+  readyCategories: [],
+  firstBookingPromptedCategories: [],
+};
+const CATEGORY_IDS = new Set(CATEGORIES.map((category) => category.id));
+
+function parseProviderSetupProgress(raw) {
+  if (!raw) return EMPTY_PROVIDER_SETUP_PROGRESS;
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('Saved provider setup preferences have an invalid format.');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Saved provider setup preferences have an invalid format.');
+  }
+  const validCategoryList = (value) =>
+    Array.isArray(value) && value.every((category) => CATEGORY_IDS.has(category));
+  if (
+    typeof parsed.signupPromptSeen !== 'boolean'
+    || !validCategoryList(parsed.readyCategories)
+    || !validCategoryList(parsed.firstBookingPromptedCategories)
+  ) {
+    throw new Error('Saved provider setup preferences have an invalid format.');
+  }
+  return {
+    signupPromptSeen: parsed.signupPromptSeen,
+    readyCategories: parsed.readyCategories,
+    firstBookingPromptedCategories: parsed.firstBookingPromptedCategories,
+  };
+}
 
 // Parses a Supabase auth link such as conciergemvp://reset#access_token=...&refresh_token=...&type=recovery
 function parseAuthLink(url) {
@@ -87,6 +130,11 @@ export default function App() {
   const [triggerAt, setTriggerAt] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [bookings, setBookings] = useState([]);
+  const [providerSetupProgress, setProviderSetupProgress] = useState(EMPTY_PROVIDER_SETUP_PROGRESS);
+  const [providerSetupLoaded, setProviderSetupLoaded] = useState(false);
+  const [providerSetupMode, setProviderSetupMode] = useState(null);
+  const [providerSetupCategory, setProviderSetupCategory] = useState(null);
+  const [selectedProviderCategories, setSelectedProviderCategories] = useState([]);
 
   const notificationListener = useRef();
   const responseListener = useRef();
@@ -105,6 +153,83 @@ export default function App() {
       authSub?.subscription?.unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    const userId = session?.user?.id;
+    if (!userId) {
+      setProviderSetupProgress(EMPTY_PROVIDER_SETUP_PROGRESS);
+      setProviderSetupLoaded(false);
+      setProviderSetupMode(null);
+      return;
+    }
+
+    let active = true;
+    const storageKey = `${PROVIDER_SETUP_STORAGE_KEY_PREFIX}.${userId}`;
+    setProviderSetupLoaded(false);
+    AsyncStorage.getItem(storageKey)
+      .then((stored) => {
+        if (!active) return;
+        try {
+          const progress = parseProviderSetupProgress(stored);
+          setProviderSetupProgress(progress);
+          setSelectedProviderCategories(progress.readyCategories);
+          setProviderSetupLoaded(true);
+          setProviderSetupMode(progress.signupPromptSeen ? null : 'signup');
+        } catch (error) {
+          setProviderSetupProgress(EMPTY_PROVIDER_SETUP_PROGRESS);
+          setSelectedProviderCategories([]);
+          setProviderSetupLoaded(true);
+          setProviderSetupMode('signup');
+          Alert.alert(
+            'Provider Setup Preferences',
+            error instanceof Error ? error.message : 'Saved setup preferences could not be read.'
+          );
+        }
+      })
+      .catch((error) => {
+        if (!active) return;
+        setProviderSetupProgress(EMPTY_PROVIDER_SETUP_PROGRESS);
+        setSelectedProviderCategories([]);
+        setProviderSetupLoaded(true);
+        setProviderSetupMode('signup');
+        Alert.alert(
+          'Provider Setup Unavailable',
+          error instanceof Error ? error.message : 'Provider setup preferences could not be loaded.'
+        );
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [session?.user?.id]);
+
+  const saveProviderSetupProgress = async (progress) => {
+    if (!session?.user?.id) return false;
+    const storageKey = `${PROVIDER_SETUP_STORAGE_KEY_PREFIX}.${session.user.id}`;
+    try {
+      await AsyncStorage.setItem(storageKey, JSON.stringify(progress));
+      setProviderSetupProgress(progress);
+      return true;
+    } catch (error) {
+      Alert.alert(
+        'Provider Setup Not Saved',
+        error instanceof Error ? error.message : 'Provider setup preferences could not be saved.'
+      );
+      return false;
+    }
+  };
+
+  const finishSignupProviderSetup = async (saveSelectedCategories) => {
+    const progress = {
+      ...providerSetupProgress,
+      signupPromptSeen: true,
+      readyCategories: saveSelectedCategories
+        ? selectedProviderCategories
+        : providerSetupProgress.readyCategories,
+    };
+    await saveProviderSetupProgress(progress);
+    setProviderSetupMode(null);
+  };
 
   // Email links (confirm signup, reset password) open the app with tokens in the URL.
   useEffect(() => {
@@ -317,7 +442,7 @@ export default function App() {
     }
   };
 
-  const submitBooking = async (allowNoAlerts = false) => {
+  const submitBooking = async (allowNoAlerts = false, skipProviderSetupPrompt = false) => {
     if (!userName || !userPhone || !venueName) {
       Alert.alert('Missing Info', 'Please enter your name, phone, and venue/clinic/event name.');
       return;
@@ -331,13 +456,27 @@ export default function App() {
       return;
     }
 
+    if (!providerSetupLoaded) {
+      Alert.alert('Provider Setup Loading', 'Please wait for provider setup preferences to load.');
+      return;
+    }
+    if (
+      !skipProviderSetupPrompt
+      && !providerSetupProgress.readyCategories.includes(bookingType)
+      && !providerSetupProgress.firstBookingPromptedCategories.includes(bookingType)
+    ) {
+      setProviderSetupCategory(bookingType);
+      setProviderSetupMode('first-booking');
+      return;
+    }
+
     if (!expoPushToken && !allowNoAlerts) {
       Alert.alert(
         'Alerts are off',
         'We could not get a push token, so you will not be notified when the booking is confirmed. Enable notifications for Concierge in Settings, or continue and check "My Private Bookings" yourself.',
         [
           { text: 'Cancel', style: 'cancel' },
-          { text: 'Book without alerts', onPress: () => submitBooking(true) },
+          { text: 'Book without alerts', onPress: () => submitBooking(true, skipProviderSetupPrompt) },
         ]
       );
       return;
@@ -390,6 +529,27 @@ export default function App() {
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const finishFirstBookingProviderSetup = async (markReady, continueBooking) => {
+    if (!providerSetupCategory) {
+      setProviderSetupMode(null);
+      return;
+    }
+    const category = providerSetupCategory;
+    const progress = {
+      ...providerSetupProgress,
+      readyCategories: markReady
+        ? [...new Set([...providerSetupProgress.readyCategories, category])]
+        : providerSetupProgress.readyCategories,
+      firstBookingPromptedCategories: [
+        ...new Set([...providerSetupProgress.firstBookingPromptedCategories, category]),
+      ],
+    };
+    await saveProviderSetupProgress(progress);
+    setProviderSetupMode(null);
+    setProviderSetupCategory(null);
+    if (continueBooking) await submitBooking(false, true);
   };
 
   const getVenueLabel = () => {
@@ -754,6 +914,106 @@ export default function App() {
           );
         })
       )}
+
+      <Modal
+        visible={providerSetupMode !== null}
+        transparent
+        animationType="slide"
+        onRequestClose={() => {
+          if (providerSetupMode === 'signup') {
+            finishSignupProviderSetup(false);
+          } else if (providerSetupMode === 'first-booking') {
+            finishFirstBookingProviderSetup(false, false);
+          }
+        }}
+      >
+        <View style={styles.setupModalOverlay}>
+          <View style={styles.setupSheet}>
+            <Text style={styles.setupTitle}>
+              {providerSetupMode === 'signup' ? 'Set up provider accounts' : 'Prepare this provider account'}
+            </Text>
+            <Text style={styles.setupDescription}>
+              Create or sign in to these providers directly, keep each login in the provider account or your
+              password manager, and add payment details with the provider when supported. This checklist
+              does not collect provider passwords or card details. Never enter a card number or CVC in Concierge.
+            </Text>
+            <ScrollView style={styles.setupCategoryList}>
+              {CATEGORIES
+                .filter((category) => (
+                  providerSetupMode === 'signup' || category.id === providerSetupCategory
+                ))
+                .map((category) => {
+                  const isReady = providerSetupMode === 'signup'
+                    ? selectedProviderCategories.includes(category.id)
+                    : providerSetupProgress.readyCategories.includes(category.id);
+                  return (
+                    <TouchableOpacity
+                      key={category.id}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: isReady }}
+                      style={styles.setupCategoryCard}
+                      onPress={() => {
+                        if (providerSetupMode === 'signup') {
+                          setSelectedProviderCategories((selected) => (
+                            selected.includes(category.id)
+                              ? selected.filter((value) => value !== category.id)
+                              : [...selected, category.id]
+                          ));
+                        }
+                      }}
+                      disabled={providerSetupMode !== 'signup'}
+                    >
+                      <Text style={styles.setupCategoryTitle}>
+                        {isReady ? '✓ ' : ''}{category.label}
+                      </Text>
+                      <Text style={styles.setupProviderNames}>
+                        {CATEGORY_PROVIDERS[category.id].join(' · ')}
+                      </Text>
+                      {providerSetupMode === 'signup' ? (
+                        <Text style={styles.setupReadyHint}>
+                          {isReady ? 'Account setup marked complete' : 'Tap when you have set these up'}
+                        </Text>
+                      ) : null}
+                    </TouchableOpacity>
+                  );
+                })}
+            </ScrollView>
+            <View style={styles.setupActions}>
+              {providerSetupMode === 'signup' ? (
+                <>
+                  <TouchableOpacity
+                    style={styles.setupSecondaryBtn}
+                    onPress={() => finishSignupProviderSetup(false)}
+                  >
+                    <Text style={styles.setupSecondaryText}>Set up later</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.setupPrimaryBtn}
+                    onPress={() => finishSignupProviderSetup(true)}
+                  >
+                    <Text style={styles.submitText}>Continue</Text>
+                  </TouchableOpacity>
+                </>
+              ) : (
+                <>
+                  <TouchableOpacity
+                    style={styles.setupSecondaryBtn}
+                    onPress={() => finishFirstBookingProviderSetup(false, true)}
+                  >
+                    <Text style={styles.setupSecondaryText}>Continue without setup</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.setupPrimaryBtn}
+                    onPress={() => finishFirstBookingProviderSetup(true, true)}
+                  >
+                    <Text style={styles.submitText}>Account set up</Text>
+                  </TouchableOpacity>
+                </>
+              )}
+            </View>
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
@@ -849,6 +1109,50 @@ const styles = StyleSheet.create({
     marginBottom: 20,
   },
   submitText: { color: '#FFF', fontSize: 16, fontWeight: '700' },
+  setupModalOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+  },
+  setupSheet: {
+    backgroundColor: '#FFF',
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
+    paddingHorizontal: 16,
+    paddingTop: 20,
+    paddingBottom: 28,
+    maxHeight: '85%',
+  },
+  setupTitle: { fontSize: 20, fontWeight: '700', color: '#0F172A', marginBottom: 8 },
+  setupDescription: { color: '#334155', fontSize: 13, lineHeight: 19, marginBottom: 12 },
+  setupCategoryList: { flexGrow: 0 },
+  setupCategoryCard: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 8,
+  },
+  setupCategoryTitle: { fontSize: 15, fontWeight: '700', color: '#0F172A' },
+  setupProviderNames: { color: '#334155', fontSize: 13, lineHeight: 18, marginTop: 4 },
+  setupReadyHint: { color: '#2563EB', fontSize: 12, marginTop: 6 },
+  setupActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 8 },
+  setupSecondaryBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 8,
+    alignItems: 'center',
+    backgroundColor: '#E2E8F0',
+  },
+  setupSecondaryText: { color: '#0F172A', fontSize: 13, fontWeight: '600' },
+  setupPrimaryBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 8,
+    alignItems: 'center',
+    backgroundColor: '#16A34A',
+  },
   bookingsHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 },
   refreshLink: { fontSize: 14, fontWeight: '600', color: '#2563EB' },
   emptyText: { fontSize: 14, color: '#64748B', fontStyle: 'italic', marginBottom: 20 },

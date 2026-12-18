@@ -27,6 +27,24 @@ with the caller's access token for RLS-scoped database requests.
 Existing bookings with `user_id = 'admin'` or no owner are intentionally not
 visible to signed-in users; reassign them only after verifying their owner.
 
+## iOS TestFlight builds
+
+The Expo app built for TestFlight is in this directory (`App.js`). Its EAS
+project ID and iOS bundle identifier are already configured in `app.json`, and
+the production profile in `eas.json` uses remote versioning with automatic
+build-number increments.
+
+Run these commands from `backend/`:
+
+```sh
+npx eas-cli@latest build --platform ios --profile production
+npx eas-cli@latest submit --platform ios --profile production
+```
+
+The first submission may prompt for Apple Developer/App Store Connect setup.
+The separate Expo app in `mobile/` is not the TestFlight project configured
+here.
+
 ## Stripe subscription enforcement
 
 The backend defaults `REQUIRE_SUBSCRIPTION` to `false` so subscriptions can be
@@ -57,6 +75,11 @@ complete card setup before the reservation window. A separate Stripe setup
 flow could save a card only for fees charged by Concierge; it would need clear
 customer consent and an explicit charge-confirmation process. That separate
 flow is not currently implemented.
+
+The TestFlight app shows a per-category provider setup checklist at the first
+signed-in session and reminds users before their first booking in a category
+if setup was skipped. It stores only local completion flags; users enter login
+and payment details directly with providers.
 
 ## Mobile configuration
 
