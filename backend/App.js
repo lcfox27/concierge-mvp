@@ -810,7 +810,7 @@ export default function App() {
       <View style={styles.toggleRow}>
         {[
           { id: 'voice', label: 'VOICE AI CALL' },
-          { id: 'web', label: 'WEB PORTAL SNIPE' },
+          { id: 'web', label: 'WEB BOOKING' },
         ].map((ch) => (
           <TouchableOpacity
             key={ch.id}
