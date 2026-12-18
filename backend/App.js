@@ -959,6 +959,108 @@ export default function App() {
           );
         })
       )}
+      <Modal
+        visible={profileModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setProfileModalVisible(false)}
+      >
+        <View style={styles.profileModalBackdrop}>
+          <ScrollView contentContainerStyle={styles.profileModal} keyboardShouldPersistTaps="handled">
+            <Text style={styles.profileModalTitle}>Your Concierge Profile</Text>
+            <Text style={styles.profileModalDescription}>
+              Add contact details for bookings, then mark the services you use or may want to use.
+            </Text>
+            <Text style={styles.label}>Name</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Full name"
+              value={userName}
+              onChangeText={setUserName}
+              editable={!profileSaving}
+            />
+            <Text style={styles.label}>Contact email</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="you@example.com"
+              value={userEmail}
+              onChangeText={setUserEmail}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              editable={!profileSaving}
+            />
+            <Text style={styles.label}>Phone</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="+13134505955"
+              value={userPhone}
+              onChangeText={setUserPhone}
+              keyboardType="phone-pad"
+              editable={!profileSaving}
+            />
+            <Text style={styles.sectionTitle}>Services</Text>
+            <Text style={styles.profileModalDescription}>
+              Choose “Use” for services you already use or “Later” to save your interest.
+            </Text>
+            {SERVICE_PROVIDERS.map((provider) => (
+              <View key={provider.id} style={styles.providerPreferenceRow}>
+                <View style={styles.providerMeta}>
+                  <Text style={styles.providerName}>{provider.name}</Text>
+                  <Text style={styles.providerCategory}>{provider.category}</Text>
+                </View>
+                <View style={styles.providerChoiceRow}>
+                  <TouchableOpacity
+                    style={[
+                      styles.providerChoice,
+                      providersUsing.includes(provider.id) && styles.providerChoiceActive,
+                    ]}
+                    onPress={() => setProviderPreference(provider.id, 'using')}
+                    disabled={profileSaving}
+                  >
+                    <Text style={[
+                      styles.providerChoiceText,
+                      providersUsing.includes(provider.id) && styles.providerChoiceTextActive,
+                    ]}>Use</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[
+                      styles.providerChoice,
+                      providersInterested.includes(provider.id) && styles.providerChoiceActive,
+                    ]}
+                    onPress={() => setProviderPreference(provider.id, 'interested')}
+                    disabled={profileSaving}
+                  >
+                    <Text style={[
+                      styles.providerChoiceText,
+                      providersInterested.includes(provider.id) && styles.providerChoiceTextActive,
+                    ]}>Later</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            ))}
+            <Text style={styles.profilePrivacyNote}>
+              This only saves your selections. Provider passwords and payment card details are not stored in Concierge.
+            </Text>
+            <TouchableOpacity
+              style={[styles.submitBtn, profileSaving && { opacity: 0.6 }]}
+              onPress={saveProfile}
+              disabled={profileSaving}
+            >
+              <Text style={styles.submitText}>{profileSaving ? 'Saving...' : 'Save Profile'}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.switchAuthBtn}
+              onPress={() => {
+                profilePromptedUser.current = session?.user?.id;
+                setProfileModalVisible(false);
+              }}
+              disabled={profileSaving}
+            >
+              <Text style={styles.switchAuthText}>Do this later</Text>
+            </TouchableOpacity>
+          </ScrollView>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
@@ -1080,4 +1182,60 @@ const styles = StyleSheet.create({
     marginTop: 10,
   },
   calBtnText: { color: '#FFF', fontSize: 13, fontWeight: '700' },
+  authDivider: { color: '#64748B', textAlign: 'center', fontSize: 13, marginTop: 4, marginBottom: 12 },
+  socialAuthRow: { flexDirection: 'row', gap: 10 },
+  socialAuthBtn: {
+    flex: 1,
+    minHeight: 46,
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 8,
+    backgroundColor: '#FFF',
+  },
+  socialAuthText: { color: '#0F172A', fontSize: 14, fontWeight: '700' },
+  profileBtn: { backgroundColor: '#DBEAFE', paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8 },
+  profileBtnText: { color: '#1D4ED8', fontSize: 11, fontWeight: '700' },
+  profileEditLink: { alignSelf: 'flex-start', marginTop: -4, marginBottom: 10 },
+  profileEditText: { fontSize: 13, color: '#2563EB', fontWeight: '600' },
+  profileModalBackdrop: {
+    flex: 1,
+    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+  },
+  profileModal: {
+    backgroundColor: '#FFF',
+    borderTopLeftRadius: 16,
+    borderTopRightRadius: 16,
+    padding: 20,
+    paddingBottom: 32,
+  },
+  profileModalTitle: { fontSize: 21, fontWeight: '800', color: '#0F172A', marginBottom: 8 },
+  profileModalDescription: { color: '#475569', fontSize: 13, lineHeight: 19, marginBottom: 12 },
+  providerPreferenceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+    paddingVertical: 9,
+  },
+  providerMeta: { flex: 1 },
+  providerName: { color: '#0F172A', fontSize: 14, fontWeight: '700' },
+  providerCategory: { color: '#64748B', fontSize: 12, marginTop: 2 },
+  providerChoiceRow: { flexDirection: 'row', gap: 6 },
+  providerChoice: {
+    minWidth: 56,
+    paddingVertical: 7,
+    paddingHorizontal: 8,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 6,
+  },
+  providerChoiceActive: { backgroundColor: '#0F172A', borderColor: '#0F172A' },
+  providerChoiceText: { color: '#334155', fontSize: 12, fontWeight: '600' },
+  providerChoiceTextActive: { color: '#FFF' },
+  profilePrivacyNote: { color: '#64748B', fontSize: 12, lineHeight: 17, marginTop: 12 },
 });
