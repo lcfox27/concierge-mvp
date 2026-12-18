@@ -281,7 +281,7 @@ export default function App() {
       if (token) setExpoPushToken(token);
     });
 
-    fetchBookings(session);
+    Promise.resolve().then(() => fetchBookings(session));
     const interval = setInterval(() => fetchBookings(session), 4000);
 
     notificationListener.current = Notifications.addNotificationReceivedListener((notification) => {
@@ -1078,13 +1078,13 @@ async function registerForPushNotificationsAsync() {
   if (Platform.OS === 'android') {
     await Notifications.setNotificationChannelAsync('default', {
       name: 'default',
-      importance: Notifications.AndroidImportance.MAX,
+      importance: AndroidImportance.MAX,
     });
   }
   try {
     const tokenData = await Notifications.getExpoPushTokenAsync();
     return tokenData.data;
-  } catch (e) {
+  } catch (_error) {
     return null;
   }
 }
