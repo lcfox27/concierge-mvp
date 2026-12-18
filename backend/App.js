@@ -469,36 +469,6 @@ export default function App() {
     setSession(null);
   };
 
-  const promptSaveCalendar = (icsBase64, bookingId) => {
-    Alert.alert(
-      'Confirmed!',
-      'Would you like to add this event to your calendar now?',
-      [
-        { text: 'Later', style: 'cancel' },
-        { text: 'Add to Calendar', onPress: () => handleOpenIcsFile(icsBase64, bookingId) },
-      ]
-    );
-  };
-
-  const handleOpenIcsFile = async (icsBase64, bookingId = 'booking') => {
-    try {
-      const fileUri = `${FileSystem.cacheDirectory}concierge_${bookingId}.ics`;
-      await FileSystem.writeAsStringAsync(fileUri, icsBase64, {
-        encoding: FileSystem.EncodingType.Base64,
-      });
-      const canShare = await Sharing.isAvailableAsync();
-      if (canShare) {
-        await Sharing.shareAsync(fileUri, {
-          mimeType: 'text/calendar',
-          dialogTitle: 'Add Event to Calendar',
-          UTI: 'com.apple.ical.ics',
-        });
-      }
-    } catch (err) {
-      Alert.alert('Calendar Error', 'Could not open the .ics calendar invite.');
-    }
-  };
-
   const startFoundingCheckout = async () => {
     if (!session?.access_token) return;
     try {
