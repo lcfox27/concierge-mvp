@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   StyleSheet,
   Text,
@@ -16,7 +16,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createClient } from '@supabase/supabase-js';
 import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
-import * as FileSystem from 'expo-file-system';
+import { AndroidImportance } from 'expo-notifications';
+import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 
 const BACKEND_URL = 'https://concierge-mvp-production.up.railway.app';
@@ -203,19 +204,22 @@ export default function App() {
   }, [session?.user?.id, session?.access_token]);
 
   useEffect(() => {
-    const userId = session?.user?.id;
-    if (!userId) {
-      setProviderSetupProgress(EMPTY_PROVIDER_SETUP_PROGRESS);
-      setProviderSetupLoaded(false);
-      setProviderSetupMode(null);
-      return;
-    }
-
     let active = true;
-    const storageKey = `${PROVIDER_SETUP_STORAGE_KEY_PREFIX}.${userId}`;
-    setProviderSetupLoaded(false);
-    AsyncStorage.getItem(storageKey)
-      .then((stored) => {
+    Promise.resolve().then(async () => {
+      const userId = session?.user?.id;
+      if (!userId) {
+        if (active) {
+          setProviderSetupProgress(EMPTY_PROVIDER_SETUP_PROGRESS);
+          setProviderSetupLoaded(false);
+          setProviderSetupMode(null);
+        }
+        return;
+      }
+
+      const storageKey = `${PROVIDER_SETUP_STORAGE_KEY_PREFIX}.${userId}`;
+      setProviderSetupLoaded(false);
+      try {
+        const stored = await AsyncStorage.getItem(storageKey);
         if (!active) return;
         try {
           const progress = parseProviderSetupProgress(stored);
@@ -233,8 +237,7 @@ export default function App() {
             error instanceof Error ? error.message : 'Saved setup preferences could not be read.'
           );
         }
-      })
-      .catch((error) => {
+      } catch (error) {
         if (!active) return;
         setProviderSetupProgress(EMPTY_PROVIDER_SETUP_PROGRESS);
         setSelectedProviderCategories([]);
@@ -244,7 +247,8 @@ export default function App() {
           'Provider Setup Unavailable',
           error instanceof Error ? error.message : 'Provider setup preferences could not be loaded.'
         );
-      });
+      }
+    });
 
     return () => {
       active = false;
@@ -305,7 +309,7 @@ export default function App() {
     return () => sub.remove();
   }, []);
 
-  const fetchBookings = async (activeSession = session) => {
+  const fetchBookings = useCallback(async (activeSession) => {
     if (!activeSession?.access_token) return;
     try {
       const res = await fetch(`${BACKEND_URL}/bookings`, {
@@ -315,8 +319,8 @@ export default function App() {
         const data = await res.json();
         setBookings(Array.isArray(data) ? data : []);
       }
-    } catch (e) {}
-  };
+    } catch (_error) {}
+  }, []);
 
   const saveContactProfile = async () => {
     if (!session?.access_token || !profileReady) return;
@@ -343,9 +347,39 @@ export default function App() {
     }
   };
 
+  const handleOpenIcsFile = useCallback(async (icsBase64, bookingId = 'booking') => {
+    try {
+      const fileUri = `${FileSystem.cacheDirectory}concierge_${bookingId}.ics`;
+      await FileSystem.writeAsStringAsync(fileUri, icsBase64, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+      const canShare = await Sharing.isAvailableAsync();
+      if (canShare) {
+        await Sharing.shareAsync(fileUri, {
+          mimeType: 'text/calendar',
+          dialogTitle: 'Add Event to Calendar',
+          UTI: 'com.apple.ical.ics',
+        });
+      }
+    } catch (_error) {
+      Alert.alert('Calendar Error', 'Could not open the .ics calendar invite.');
+    }
+  }, []);
+
+  const promptSaveCalendar = useCallback((icsBase64, bookingId) => {
+    Alert.alert(
+      'Confirmed!',
+      'Would you like to add this event to your calendar now?',
+      [
+        { text: 'Later', style: 'cancel' },
+        { text: 'Add to Calendar', onPress: () => handleOpenIcsFile(icsBase64, bookingId) },
+      ]
+    );
+  }, [handleOpenIcsFile]);
+
   useEffect(() => {
     if (!session) {
-      setBookings([]);
+      Promise.resolve().then(() => setBookings([]));
       return;
     }
 
@@ -353,7 +387,7 @@ export default function App() {
       if (token) setExpoPushToken(token);
     });
 
-    fetchBookings(session);
+    Promise.resolve().then(() => fetchBookings(session));
     const interval = setInterval(() => fetchBookings(session), 4000);
 
     notificationListener.current = Notifications.addNotificationReceivedListener((notification) => {
@@ -377,7 +411,7 @@ export default function App() {
       notificationListener.current?.remove();
       responseListener.current?.remove();
     };
-  }, [session]);
+  }, [session, fetchBookings, promptSaveCalendar, handleOpenIcsFile]);
 
   const handleSelectCategory = (catId) => {
     setBookingType(catId);
@@ -464,35 +498,7 @@ export default function App() {
     setSession(null);
   };
 
-  const promptSaveCalendar = (icsBase64, bookingId) => {
-    Alert.alert(
-      'Confirmed!',
-      'Would you like to add this event to your calendar now?',
-      [
-        { text: 'Later', style: 'cancel' },
-        { text: 'Add to Calendar', onPress: () => handleOpenIcsFile(icsBase64, bookingId) },
-      ]
-    );
-  };
 
-  const handleOpenIcsFile = async (icsBase64, bookingId = 'booking') => {
-    try {
-      const fileUri = `${FileSystem.cacheDirectory}concierge_${bookingId}.ics`;
-      await FileSystem.writeAsStringAsync(fileUri, icsBase64, {
-        encoding: FileSystem.EncodingType.Base64,
-      });
-      const canShare = await Sharing.isAvailableAsync();
-      if (canShare) {
-        await Sharing.shareAsync(fileUri, {
-          mimeType: 'text/calendar',
-          dialogTitle: 'Add Event to Calendar',
-          UTI: 'com.apple.ical.ics',
-        });
-      }
-    } catch (err) {
-      Alert.alert('Calendar Error', 'Could not open the .ics calendar invite.');
-    }
-  };
 
   const startFoundingCheckout = async () => {
     if (!session?.access_token) return;
@@ -1118,13 +1124,13 @@ async function registerForPushNotificationsAsync() {
   if (Platform.OS === 'android') {
     await Notifications.setNotificationChannelAsync('default', {
       name: 'default',
-      importance: Notifications.AndroidImportance.MAX,
+      importance: AndroidImportance.MAX,
     });
   }
   try {
     const tokenData = await Notifications.getExpoPushTokenAsync();
     return tokenData.data;
-  } catch (e) {
+  } catch (_error) {
     return null;
   }
 }
