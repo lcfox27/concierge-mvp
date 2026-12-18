@@ -193,10 +193,7 @@ export default function App() {
         setProvidersInterested(profile.providers_interested || []);
         setProfileLoaded(true);
 
-        if (
-          (!profile.user_name || !profile.user_phone || !email)
-          && profilePromptedUser.current !== userId
-        ) {
+        if (!profile.profile_setup_complete && profilePromptedUser.current !== userId) {
           profilePromptedUser.current = userId;
           setProfileModalVisible(true);
         }

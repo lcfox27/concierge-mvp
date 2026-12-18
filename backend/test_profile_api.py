@@ -24,6 +24,7 @@ class ProfileApiTests(unittest.TestCase):
             "user_phone": "+15555550123",
             "providers_using": ["resy"],
             "providers_interested": ["teladoc"],
+            "profile_setup_complete": True,
             "stripe_customer_id": "must-not-leak",
         }
         with patch("main.db_get_profile", new=AsyncMock(return_value=profile)) as get_profile:
@@ -38,6 +39,7 @@ class ProfileApiTests(unittest.TestCase):
                 "user_phone": "+15555550123",
                 "providers_using": ["resy"],
                 "providers_interested": ["teladoc"],
+                "profile_setup_complete": True,
             },
         )
         get_profile.assert_awaited_once_with("user-a")

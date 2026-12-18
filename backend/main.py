@@ -811,6 +811,7 @@ async def get_profile(user_id: str = Depends(get_current_user_id)):
         "user_phone": profile.get("user_phone") or "",
         "providers_using": profile.get("providers_using") or [],
         "providers_interested": profile.get("providers_interested") or [],
+        "profile_setup_complete": bool(profile.get("profile_setup_complete", False)),
     }
 
 @app.put("/profile")
@@ -834,6 +835,7 @@ async def update_profile(
         "user_phone": req.user_phone.strip(),
         "providers_using": providers_using,
         "providers_interested": providers_interested,
+        "profile_setup_complete": True,
     }
     await db_upsert_profile(profile)
     return {key: value for key, value in profile.items() if key != "id"}
