@@ -49,7 +49,9 @@ create table if not exists public.profiles (
 
 alter table public.profiles
   add column if not exists stripe_customer_id text,
-  add column if not exists subscription_status text default 'inactive';
+  add column if not exists subscription_status text default 'inactive',
+  add column if not exists user_name text default '',
+  add column if not exists user_phone text default '';
 
 create index if not exists profiles_stripe_customer_idx on public.profiles (stripe_customer_id);
 
@@ -71,10 +73,23 @@ create policy profiles_select_own
   on public.profiles for select to authenticated
   using ((select auth.uid()::text) = id);
 
+drop policy if exists profiles_insert_own on public.profiles;
+create policy profiles_insert_own
+  on public.profiles for insert to authenticated
+  with check ((select auth.uid()::text) = id);
+
+drop policy if exists profiles_update_own on public.profiles;
+create policy profiles_update_own
+  on public.profiles for update to authenticated
+  using ((select auth.uid()::text) = id)
+  with check ((select auth.uid()::text) = id);
+
 revoke all on public.bookings from anon, authenticated;
 revoke all on public.profiles from anon, authenticated;
 grant select, insert on public.bookings to authenticated;
 grant select on public.profiles to authenticated;
+grant insert (id, user_name, user_phone, updated_at) on public.profiles to authenticated;
+grant update (id, user_name, user_phone, updated_at) on public.profiles to authenticated;
 
 -- Existing rows owned by 'admin' or with no user_id are intentionally not
 -- visible to signed-in users; reassign only after verifying the real owner.

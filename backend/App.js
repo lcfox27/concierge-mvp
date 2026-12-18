@@ -127,6 +127,8 @@ export default function App() {
   const [extraDetails, setExtraDetails] = useState('');
   const [userName, setUserName] = useState('');
   const [userPhone, setUserPhone] = useState('');
+  const [profileLoaded, setProfileLoaded] = useState(false);
+  const [profileSaving, setProfileSaving] = useState(false);
   const [triggerAt, setTriggerAt] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [bookings, setBookings] = useState([]);
@@ -153,6 +155,44 @@ export default function App() {
       authSub?.subscription?.unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    if (!session?.user?.id || !session.access_token) {
+      setUserName('');
+      setUserPhone('');
+      setProfileLoaded(false);
+      return;
+    }
+
+    let active = true;
+    setUserName('');
+    setUserPhone('');
+    setProfileLoaded(false);
+    fetch(`${BACKEND_URL}/profile`, {
+      headers: { Authorization: `Bearer ${session.access_token}` },
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error('Saved contact info could not be loaded.');
+        return response.json();
+      })
+      .then((profile) => {
+        if (!active) return;
+        setUserName(profile.user_name || '');
+        setUserPhone(profile.user_phone || '');
+      })
+      .catch((error) => {
+        if (active) {
+          Alert.alert('Contact Info Unavailable', error.message);
+        }
+      })
+      .finally(() => {
+        if (active) setProfileLoaded(true);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [session?.user?.id]);
 
   useEffect(() => {
     const userId = session?.user?.id;
@@ -268,6 +308,30 @@ export default function App() {
         setBookings(Array.isArray(data) ? data : []);
       }
     } catch (e) {}
+  };
+
+  const saveContactProfile = async () => {
+    if (!session?.access_token) return;
+    setProfileSaving(true);
+    try {
+      const response = await fetch(`${BACKEND_URL}/profile`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ user_name: userName, user_phone: userPhone }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || 'Contact info could not be saved.');
+      setUserName(data.user_name || '');
+      setUserPhone(data.user_phone || '');
+      Alert.alert('Contact Info Saved', 'Your name and phone will be filled in for future bookings.');
+    } catch (error) {
+      Alert.alert('Contact Info Not Saved', error.message);
+    } finally {
+      setProfileSaving(false);
+    }
   };
 
   useEffect(() => {
@@ -443,6 +507,10 @@ export default function App() {
   };
 
   const submitBooking = async (allowNoAlerts = false, skipProviderSetupPrompt = false) => {
+    if (!profileLoaded) {
+      Alert.alert('Contact Info Loading', 'Please wait for your saved contact info to load.');
+      return;
+    }
     if (!userName || !userPhone || !venueName) {
       Alert.alert('Missing Info', 'Please enter your name, phone, and venue/clinic/event name.');
       return;
@@ -846,6 +914,7 @@ export default function App() {
         placeholder="Full Name (e.g., Mr. Fox)"
         value={userName}
         onChangeText={setUserName}
+        editable={profileLoaded && !profileSaving}
       />
       <TextInput
         style={styles.input}
@@ -853,7 +922,17 @@ export default function App() {
         value={userPhone}
         onChangeText={setUserPhone}
         keyboardType="phone-pad"
+        editable={profileLoaded && !profileSaving}
       />
+      <TouchableOpacity
+        style={[styles.setupSecondaryBtn, (!profileLoaded || profileSaving) && { opacity: 0.6 }]}
+        onPress={saveContactProfile}
+        disabled={!profileLoaded || profileSaving}
+      >
+        <Text style={styles.setupSecondaryText}>
+          {profileSaving ? 'Saving...' : 'Save Contact Info'}
+        </Text>
+      </TouchableOpacity>
 
       <TouchableOpacity
         style={[styles.submitBtn, submitting && { opacity: 0.6 }]}

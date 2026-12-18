@@ -17,7 +17,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from fastapi import FastAPI, HTTPException, Request, Depends, Header
 from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from ics import Calendar, Event
 from dotenv import load_dotenv
@@ -271,6 +271,28 @@ async def user_db_get_profile(user: AuthenticatedUser) -> Optional[Dict[str, Any
     )
     return rows[0] if rows else None
 
+async def user_db_upsert_profile(
+    user: AuthenticatedUser,
+    user_name: str,
+    user_phone: str,
+) -> Dict[str, Any]:
+    rows = await user_db_request(
+        user,
+        "POST",
+        "profiles",
+        params={"on_conflict": "id"},
+        payload={
+            "id": user.user_id,
+            "user_name": user_name,
+            "user_phone": user_phone,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        },
+        prefer="resolution=merge-duplicates,return=representation",
+    )
+    if not rows:
+        raise HTTPException(status_code=503, detail="Profile was not saved")
+    return rows[0]
+
 async def db_upsert_profile(profile_data: Dict[str, Any]):
     if not supabase:
         return
@@ -355,6 +377,10 @@ class BookingRequest(BaseModel):
     party_size: int = 1
     extra_details: Optional[str] = ""
     trigger_at: Optional[datetime] = None
+
+class ProfileUpdate(BaseModel):
+    user_name: str = Field(max_length=120)
+    user_phone: str = Field(max_length=40)
 
 class BusinessPhoneLookupRequest(BaseModel):
     phoneNumber: str
@@ -909,6 +935,29 @@ async def create_booking(
 @app.get("/bookings")
 async def list_bookings(user: AuthenticatedUser = Depends(get_current_user_id)):
     return await user_db_list_bookings(user)
+
+@app.get("/profile")
+async def get_profile(user: AuthenticatedUser = Depends(get_current_user_id)):
+    profile = await user_db_get_profile(user) or {}
+    return {
+        "user_name": profile.get("user_name") or "",
+        "user_phone": profile.get("user_phone") or "",
+    }
+
+@app.put("/profile")
+async def update_profile(
+    req: ProfileUpdate,
+    user: AuthenticatedUser = Depends(get_current_user_id),
+):
+    profile = await user_db_upsert_profile(
+        user,
+        req.user_name.strip(),
+        req.user_phone.strip(),
+    )
+    return {
+        "user_name": profile.get("user_name") or "",
+        "user_phone": profile.get("user_phone") or "",
+    }
 
 @app.get("/bookings/{booking_id}")
 async def get_booking(booking_id: str, user: AuthenticatedUser = Depends(get_current_user_id)):

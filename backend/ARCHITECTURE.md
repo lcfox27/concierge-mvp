@@ -61,8 +61,10 @@ flowchart LR
     app -->|HTTPS + Bearer access token| api
     api --> authz
     authz -->|validate access token| supaauth
+    app -->|GET /profile, PUT /profile| api
+    api -->|caller-scoped profile read / upsert| postgrest
     api --> subgate
-    subgate -->|if required, read profile status| postgrest
+    subgate -->|if required, read subscription status| postgrest
     subgate --> create
     create -->|optional venue search and address / phone| google
     create --> persist

@@ -81,6 +81,54 @@ class ApiSecurityTests(unittest.TestCase):
         self.assertEqual(captured["headers"]["apikey"], "publishable-key")
 
 
+class ProfileApiTests(unittest.TestCase):
+    def tearDown(self):
+        app.dependency_overrides.clear()
+
+    def setUp(self):
+        self.user = AuthenticatedUser(user_id="user-a", access_token="user-token")
+        app.dependency_overrides[get_current_user_id] = lambda: self.user
+
+    def test_profile_response_contains_only_contact_fields(self):
+        profile = {
+            "id": "user-a",
+            "user_name": "Sam Example",
+            "user_phone": "+15555550123",
+            "stripe_customer_id": "cus-private",
+            "subscription_status": "active",
+        }
+        with patch("main.user_db_get_profile", new=AsyncMock(return_value=profile)):
+            response = TestClient(app).get("/profile")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {"user_name": "Sam Example", "user_phone": "+15555550123"},
+        )
+
+    def test_profile_update_trims_values_and_returns_only_contact_fields(self):
+        profile = {
+            "user_name": "Sam Example",
+            "user_phone": "+15555550123",
+            "stripe_customer_id": "cus-private",
+        }
+        with patch(
+            "main.user_db_upsert_profile",
+            new=AsyncMock(return_value=profile),
+        ) as save_profile:
+            response = TestClient(app).put(
+                "/profile",
+                json={"user_name": " Sam Example ", "user_phone": " +15555550123 "},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {"user_name": "Sam Example", "user_phone": "+15555550123"},
+        )
+        save_profile.assert_awaited_once_with(self.user, "Sam Example", "+15555550123")
+
+
 class StripeSubscriptionWebhookTests(unittest.TestCase):
     def tearDown(self):
         app.dependency_overrides.clear()
