@@ -65,6 +65,33 @@ const SERVICE_PROVIDERS = [
   { id: 'ticketmaster', name: 'Ticketmaster', category: 'Tickets' },
 ];
 
+async function readApiResponse(response) {
+  const body = await response.text();
+  if (!body) {
+    throw new Error(`The server returned an empty response (HTTP ${response.status}).`);
+  }
+
+  let data;
+  try {
+    data = JSON.parse(body);
+  } catch {
+    const contentType = response.headers.get('content-type');
+    const responseType = contentType ? `, ${contentType}` : '';
+    throw new Error(`The server returned an invalid response (HTTP ${response.status}${responseType}).`);
+  }
+
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error(`The server returned an invalid response (HTTP ${response.status}).`);
+  }
+
+  if (!response.ok) {
+    throw new Error(
+      typeof data.detail === 'string' ? data.detail : `The server returned HTTP ${response.status}.`
+    );
+  }
+  return data;
+}
+
 WebBrowser.maybeCompleteAuthSession();
 
 // Parses either Supabase PKCE callback URLs or email links with token fragments.
@@ -182,8 +209,7 @@ export default function App() {
         const response = await fetch(`${BACKEND_URL}/profile`, {
           headers: { Authorization: `Bearer ${accessToken}` },
         });
-        const profile = await response.json();
-        if (!response.ok) throw new Error(profile.detail || 'Saved profile could not be loaded.');
+        const profile = await readApiResponse(response);
         if (!active) return;
 
         const email = profile.user_email || session.user?.email || '';
@@ -392,8 +418,7 @@ export default function App() {
           providers_interested: providersInterested,
         }),
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || 'Your profile could not be saved.');
+      const data = await readApiResponse(response);
       setUserName(data.user_name || '');
       setUserEmail(data.user_email || '');
       setUserPhone(data.user_phone || '');
