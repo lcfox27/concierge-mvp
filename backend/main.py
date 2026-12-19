@@ -17,7 +17,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from fastapi import FastAPI, HTTPException, Request, Depends, Header
 from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from ics import Calendar, Event
 from dotenv import load_dotenv
@@ -271,6 +271,14 @@ async def user_db_get_profile(user: AuthenticatedUser) -> Optional[Dict[str, Any
     )
     return rows[0] if rows else None
 
+async def db_get_profile(user_id: str) -> Optional[Dict[str, Any]]:
+    if not supabase:
+        raise HTTPException(status_code=503, detail="Profile storage is not configured")
+    res = await asyncio.to_thread(
+        lambda: supabase.table("profiles").select("*").eq("id", user_id).limit(1).execute()
+    )
+    return res.data[0] if res.data else None
+
 async def db_upsert_profile(profile_data: Dict[str, Any]):
     if not supabase:
         return
@@ -355,6 +363,26 @@ class BookingRequest(BaseModel):
     party_size: int = 1
     extra_details: Optional[str] = ""
     trigger_at: Optional[datetime] = None
+
+PROFILE_PROVIDER_IDS = {
+    "resy",
+    "opentable",
+    "tock",
+    "yelp",
+    "foreup",
+    "mindbody",
+    "teladoc",
+    "zocdoc",
+    "ticketsource",
+    "ticketmaster",
+}
+
+class ProfileUpdate(BaseModel):
+    user_name: str = Field(max_length=120)
+    user_email: str = Field(max_length=254)
+    user_phone: str = Field(max_length=40)
+    providers_using: list[str] = Field(default_factory=list, max_length=20)
+    providers_interested: list[str] = Field(default_factory=list, max_length=20)
 
 class BusinessPhoneLookupRequest(BaseModel):
     phoneNumber: str
@@ -862,6 +890,53 @@ async def health_check():
         "google_places": bool(GOOGLE_PLACES_API_KEY),
         "stripe": bool(STRIPE_SECRET_KEY),
         "encryption": bool(fernet),
+    }
+
+@app.get("/profile")
+async def get_profile(user: AuthenticatedUser = Depends(get_current_user_id)):
+    profile = await db_get_profile(user.user_id) or {}
+    return {
+        "user_name": profile.get("user_name") or "",
+        "user_email": profile.get("user_email") or "",
+        "user_phone": profile.get("user_phone") or "",
+        "providers_using": profile.get("providers_using") or [],
+        "providers_interested": profile.get("providers_interested") or [],
+        "profile_setup_complete": bool(profile.get("profile_setup_complete", False)),
+    }
+
+@app.put("/profile")
+async def update_profile(
+    req: ProfileUpdate,
+    user: AuthenticatedUser = Depends(get_current_user_id),
+):
+    providers_using = list(dict.fromkeys(req.providers_using))
+    providers_interested = list(dict.fromkeys(req.providers_interested))
+    selected_providers = set(providers_using + providers_interested)
+    if selected_providers - PROFILE_PROVIDER_IDS:
+        raise HTTPException(status_code=422, detail="Unknown booking provider selected")
+    if set(providers_using) & set(providers_interested):
+        raise HTTPException(status_code=422, detail="A provider cannot be both in use and only interested")
+    if not supabase:
+        raise HTTPException(status_code=503, detail="Profile storage is not configured")
+
+    profile = {
+        "id": user.user_id,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "user_name": req.user_name.strip(),
+        "user_email": req.user_email.strip(),
+        "user_phone": req.user_phone.strip(),
+        "providers_using": providers_using,
+        "providers_interested": providers_interested,
+        "profile_setup_complete": True,
+    }
+    await db_upsert_profile(profile)
+    return {
+        "user_name": profile["user_name"],
+        "user_email": profile["user_email"],
+        "user_phone": profile["user_phone"],
+        "providers_using": profile["providers_using"],
+        "providers_interested": profile["providers_interested"],
+        "profile_setup_complete": True,
     }
 
 @app.post("/bookings")

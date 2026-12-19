@@ -49,7 +49,13 @@ create table if not exists public.profiles (
 
 alter table public.profiles
   add column if not exists stripe_customer_id text,
-  add column if not exists subscription_status text default 'inactive';
+  add column if not exists subscription_status text default 'inactive',
+  add column if not exists user_name text default '',
+  add column if not exists user_email text default '',
+  add column if not exists user_phone text default '',
+  add column if not exists providers_using jsonb not null default '[]'::jsonb,
+  add column if not exists providers_interested jsonb not null default '[]'::jsonb,
+  add column if not exists profile_setup_complete boolean not null default false;
 
 create index if not exists profiles_stripe_customer_idx on public.profiles (stripe_customer_id);
 
