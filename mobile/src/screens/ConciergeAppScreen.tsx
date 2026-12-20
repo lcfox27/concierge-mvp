@@ -23,7 +23,7 @@ import type { Session } from '@supabase/supabase-js';
 import AuthScreen from '../components/auth-screen';
 import { supabase } from '../lib/supabase';
 
-const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL || 'https://your-domain.up.railway.app';
+const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL || 'https://concierge-mvp-production.up.railway.app';
 const CONTACT_STORAGE_KEY_PREFIX = 'concierge.contact.v1';
 const TIME_OPTIONS = [
   '9:00 AM', '9:30 AM', '10:00 AM', '10:30 AM', '11:00 AM', '11:30 AM',
