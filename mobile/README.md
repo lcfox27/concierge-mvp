@@ -35,6 +35,24 @@ values; never add a service-role or backend admin key to Expo configuration.
 Remove `EXPO_PUBLIC_APP_API_KEY` from local and EAS environments; the backend
 no longer accepts it.
 
+## Build and submit to TestFlight
+
+Run these commands from this `mobile` directory. EAS builds in the cloud, so
+local Xcode is not required.
+
+```bash
+npm ci
+npx eas-cli@latest login
+npx eas-cli@latest whoami
+npx eas-cli@latest build --platform ios --profile production
+npx eas-cli@latest submit --platform ios --profile production
+```
+
+The Expo account must have access to the linked Concierge project, and the
+submit step requires its App Store Connect access. Railway login is only needed
+separately when inspecting or deploying the backend; it is not required to
+build the mobile app.
+
 ## Get a fresh project
 
 When you're ready, run:
