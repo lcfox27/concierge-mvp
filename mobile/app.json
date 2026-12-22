@@ -1,15 +1,16 @@
 {
   "expo": {
-    "name": "mobile",
-    "slug": "mobile",
+    "name": "Concierge Booking Services",
+    "slug": "concierge-mvp",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": ["mobile", "conciergemvp"],
+    "scheme": "conciergemvp",
     "userInterfaceStyle": "automatic",
     "ios": {
       "icon": "./assets/expo.icon",
-      "bundleIdentifier": "com.lcfox27.mobile",
+      "supportsTablet": true,
+      "bundleIdentifier": "com.lcfox27.conciergemvp",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
       }
@@ -29,6 +30,7 @@
     },
     "plugins": [
       "expo-router",
+      "expo-notifications",
       [
         "expo-splash-screen",
         {
@@ -43,14 +45,16 @@
       "typedRoutes": true,
       "reactCompiler": true
     },
+    "owner": "lcfox27",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/9ed7c47b-fb86-4819-9434-309406d6b432"
+    },
     "extra": {
-      "router": {
-        "asyncRoutes": {
-          "web": true
-        }
-      },
       "eas": {
-        "projectId": "d56cbebc-4124-4f73-8b8b-d638ab5e7f7e"
+        "projectId": "9ed7c47b-fb86-4819-9434-309406d6b432"
       }
     }
   }

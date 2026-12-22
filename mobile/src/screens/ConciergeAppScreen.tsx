@@ -20,11 +20,11 @@ import * as Notifications from 'expo-notifications';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import type { Session } from '@supabase/supabase-js';
-import AuthScreen from '@/components/AuthScreen';
-import { supabase } from '@/lib/supabase';
+import AuthScreen from '../components/auth-screen';
+import { supabase } from '../lib/supabase';
 
-const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL;
-const CONTACT_STORAGE_KEY = 'concierge.contact.v1';
+const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL || 'https://concierge-mvp-production.up.railway.app';
+const CONTACT_STORAGE_KEY_PREFIX = 'concierge.contact.v1';
 const TIME_OPTIONS = [
   '9:00 AM', '9:30 AM', '10:00 AM', '10:30 AM', '11:00 AM', '11:30 AM',
   '12:00 PM', '12:30 PM', '1:00 PM', '1:30 PM', '2:00 PM', '2:30 PM',
@@ -112,7 +112,6 @@ export interface VenueMatch {
   phoneNumber: string;
   formattedAddress: string;
   mapsUrl: string;
-  websiteUri?: string;
 }
 
 const CATEGORIES = [
@@ -124,26 +123,18 @@ const CATEGORIES = [
 ];
 
 async function apiFetch(path: string, options: RequestInit = {}) {
-  if (!API_BASE_URL) {
-    throw new Error('The backend URL is not configured for this build.');
-  }
-  if (!supabase) {
-    throw new Error('Supabase authentication is not configured for this build.');
-  }
-
   const { data, error } = await supabase.auth.getSession();
-  if (error) throw error;
-  if (!data.session) {
-    throw new Error('Your session has expired. Sign in again to continue.');
-  }
-
-  const headers = new Headers(options.headers);
-  headers.set('Content-Type', 'application/json');
-  headers.set('Authorization', `Bearer ${data.session.access_token}`);
-
+  if (error) throw new Error(error.message);
+  const accessToken = data.session?.access_token;
+  if (!accessToken) throw new Error('Your session has expired. Sign in again to continue.');
   const res = await fetch(`${API_BASE_URL}${path}`, {
     ...options,
-    headers,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+      'Bypass-Tunnel-Reminder': 'true',
+      ...(options.headers || {}),
+    },
   });
   if (!res.ok) {
     const errText = await res.text();
@@ -177,12 +168,10 @@ export function CreateBookingForm({
   expoPushToken,
   onCreated,
   userId,
-  accountEmail,
 }: {
   expoPushToken: string;
   onCreated: () => void;
   userId: string;
-  accountEmail: string;
 }) {
   const [channel, setChannel] = useState<'voice' | 'web'>('voice');
   const [bookingType, setBookingType] = useState('reservation');
@@ -190,7 +179,6 @@ export function CreateBookingForm({
   const [venuePhone, setVenuePhone] = useState('');
   const [venuePhoneSource, setVenuePhoneSource] = useState<'google' | 'manual' | null>(null);
   const [targetUrl, setTargetUrl] = useState('');
-  const [targetUrlSource, setTargetUrlSource] = useState<'venue' | 'manual' | null>(null);
   const [portalUsername, setPortalUsername] = useState('');
   const [portalPassword, setPortalPassword] = useState('');
   const [targetDate, setTargetDate] = useState('');
@@ -215,7 +203,7 @@ export function CreateBookingForm({
   const [pickerDate, setPickerDate] = useState(new Date());
   const [pickerMonth, setPickerMonth] = useState(new Date());
   const [pickerTime, setPickerTime] = useState('');
-  const contactStorageKey = `${CONTACT_STORAGE_KEY}.${userId}`;
+  const contactStorageKey = `${CONTACT_STORAGE_KEY_PREFIX}.${userId}`;
   const latestVenueName = useRef('');
   const latestChannel = useRef(channel);
   const lastLookupQuery = useRef('');
@@ -228,54 +216,30 @@ export function CreateBookingForm({
 
   useEffect(() => {
     let active = true;
-    const loadContactInfo = async () => {
-      let storedContact: { name?: string; phone?: string; email?: string } = {};
-      try {
-        const stored = await AsyncStorage.getItem(contactStorageKey);
-        if (stored) storedContact = JSON.parse(stored) as typeof storedContact;
-        if (active) {
-          const email = storedContact.email || accountEmail;
-          setUserName(storedContact.name || '');
-          setUserPhone(storedContact.phone || '');
-          setUserEmail(email);
-          setContactCollapsed(Boolean(
-            storedContact.name?.trim() && storedContact.phone?.trim() && email.trim()
-          ));
-        }
-      } catch {
-        if (active) {
-          setContactStorageAvailable(false);
-          Alert.alert('Contact Info Unavailable', 'Saved contact details could not be loaded from this device.');
-        }
-      } finally {
-        if (active) setContactInfoLoaded(true);
-      }
-
-      try {
-        const response = await apiFetch('/profile');
-        const profile = await response.json();
+    AsyncStorage.getItem(contactStorageKey)
+      .then((stored) => {
         if (!active) return;
-        const name = profile.user_name || storedContact.name || '';
-        const phone = profile.user_phone || storedContact.phone || '';
-        const email = profile.user_email || accountEmail || storedContact.email || '';
-        setUserName(name);
-        setUserPhone(phone);
-        setUserEmail(email);
-        setContactCollapsed(Boolean(name.trim() && phone.trim() && email.trim()));
-      } catch (error) {
-        if (active) {
-          Alert.alert(
-            'Profile Unavailable',
-            error instanceof Error ? error.message : 'Your saved profile could not be loaded.'
-          );
+        if (stored) {
+          const contact = JSON.parse(stored) as { name?: string; phone?: string; email?: string };
+          setUserName(contact.name || '');
+          setUserPhone(contact.phone || '');
+          setUserEmail(contact.email || '');
+          if (contact.name?.trim() && contact.phone?.trim() && contact.email?.trim()) {
+            setContactCollapsed(true);
+          }
         }
-      }
-    };
-    void loadContactInfo();
+        setContactInfoLoaded(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        setContactStorageAvailable(false);
+        setContactInfoLoaded(true);
+        Alert.alert('Contact Info Unavailable', 'Saved contact details could not be loaded from this device.');
+      });
     return () => {
       active = false;
     };
-  }, [contactStorageKey, accountEmail]);
+  }, [contactStorageKey]);
 
   useEffect(() => {
     if (!contactInfoLoaded || !contactStorageAvailable) return;
@@ -291,15 +255,16 @@ export function CreateBookingForm({
       });
     }, 400);
     return () => clearTimeout(timer);
-  }, [contactInfoLoaded, contactStorageAvailable, contactStorageKey, userName, userPhone, userEmail]);
+  }, [contactInfoLoaded, contactStorageAvailable, userName, userPhone, userEmail, contactStorageKey]);
 
   const runVenueLookup = useCallback(async (rawQuery: string) => {
     const query = rawQuery.trim();
-    if (query.length < 3) return;
+    if (query.length < 3 || latestChannel.current !== 'voice') return;
     if (lastLookupQuery.current === query) return;
     lastLookupQuery.current = query;
     setVenueLookupStatus('loading');
-    const isStale = () => latestVenueName.current.trim() !== query;
+    const isStale = () =>
+      latestVenueName.current.trim() !== query || latestChannel.current !== 'voice';
     try {
       const res = await apiFetch('/lookup-venue', {
         method: 'POST',
@@ -311,7 +276,7 @@ export function CreateBookingForm({
       setVenueMatches(results);
       setVenueLookupStatus('done');
       const top = results[0];
-      if (latestChannel.current === 'voice' && top?.phoneNumber && !venuePhone.trim()) {
+      if (top?.phoneNumber && !venuePhone.trim()) {
         setVenuePhone(top.phoneNumber);
         setVenuePhoneSource('google');
       }
@@ -325,7 +290,7 @@ export function CreateBookingForm({
 
   // Debounced lookup while typing the venue name.
   useEffect(() => {
-    if (venueName.trim().length < 3) {
+    if (channel !== 'voice' || venueName.trim().length < 3) {
       lastLookupQuery.current = '';
       return;
     }
@@ -341,13 +306,6 @@ export function CreateBookingForm({
     if (match.phoneNumber) {
       setVenuePhone(match.phoneNumber);
       setVenuePhoneSource('google');
-    }
-    if (match.websiteUri) {
-      setTargetUrl(match.websiteUri);
-      setTargetUrlSource('venue');
-    } else if (targetUrlSource === 'venue') {
-      setTargetUrl('');
-      setTargetUrlSource(null);
     }
     setVenueMatches([]);
     setVenueLookupStatus('done');
@@ -411,20 +369,6 @@ export function CreateBookingForm({
   const handleSubmit = async () => {
     setSubmitting(true);
     try {
-      let profileSaveError = '';
-      try {
-        await apiFetch('/profile', {
-          method: 'PUT',
-          body: JSON.stringify({
-            user_name: userName.trim(),
-            user_email: userEmail.trim(),
-            user_phone: userPhone.trim(),
-          }),
-        });
-      } catch (error) {
-        profileSaveError = error instanceof Error ? error.message : 'Your profile could not be saved.';
-      }
-
       await apiFetch('/bookings', {
         method: 'POST',
         body: JSON.stringify({
@@ -447,17 +391,10 @@ export function CreateBookingForm({
           trigger_at: triggerMode === 'scheduled' && triggerAt ? triggerAt.toISOString() : null,
         }),
       });
-      Alert.alert(
-        profileSaveError ? 'Queued — Profile Not Saved' : 'Queued',
-        profileSaveError
-          ? `Concierge ${channel} booking scheduled for ${venueName}. Your contact details were not saved to your profile: ${profileSaveError}`
-          : `Concierge ${channel} booking scheduled for ${venueName}.`
-      );
+      Alert.alert('Queued', `Concierge ${channel} booking scheduled for ${venueName}.`);
       setVenueName('');
       setVenuePhone('');
       setVenuePhoneSource(null);
-      setPortalUsername('');
-      setPortalPassword('');
       setExtraDetails('');
       onCreated();
     } catch (err: any) {
@@ -479,9 +416,11 @@ export function CreateBookingForm({
                 style={[styles.segmentBtn, channel === ch && styles.segmentBtnActive]}
                 onPress={() => {
                   setChannel(ch);
-                  setVenueMatches([]);
-                  setVenueLookupStatus('idle');
-                  lastLookupQuery.current = '';
+                  if (ch !== 'voice') {
+                    setVenueMatches([]);
+                    setVenueLookupStatus('idle');
+                    lastLookupQuery.current = '';
+                  }
                 }}
               >
                 <Text style={[styles.segmentText, channel === ch && styles.segmentTextActive]}>
@@ -513,12 +452,6 @@ export function CreateBookingForm({
             value={venueName}
             onChangeText={(value) => {
               setVenueName(value);
-              setPortalUsername('');
-              setPortalPassword('');
-              if (targetUrlSource === 'venue') {
-                setTargetUrl('');
-                setTargetUrlSource(null);
-              }
               setVenuePhoneSource(null);
               setVenueMatches([]);
               setVenueLookupStatus(value.trim().length < 3 ? 'idle' : 'loading');
@@ -526,11 +459,11 @@ export function CreateBookingForm({
             }}
             onBlur={() => runVenueLookup(venueName)}
           />
-          {venueLookupStatus === 'loading' ? (
+          {channel === 'voice' && venueLookupStatus === 'loading' ? (
             <Text style={styles.suggestHint}>Looking up venues…</Text>
           ) : null}
-          {venueLookupStatus === 'error' ? (
-            <Text style={styles.suggestHint}>Couldn’t load venue suggestions. Enter the details manually.</Text>
+          {channel === 'voice' && venueLookupStatus === 'error' ? (
+            <Text style={styles.suggestHint}>Couldn’t load suggestions. Enter the phone number below.</Text>
           ) : null}
           {channel === 'voice' ? (
             <>
@@ -551,41 +484,13 @@ export function CreateBookingForm({
           ) : (
             <TextInput
               style={styles.input}
-              placeholder="Venue website or booking portal URL"
+              placeholder="Booking website URL"
               autoCapitalize="none"
               keyboardType="url"
               value={targetUrl}
-              onChangeText={(value) => {
-                setTargetUrl(value);
-                setTargetUrlSource(value.trim() ? 'manual' : null);
-              }}
+              onChangeText={setTargetUrl}
             />
           )}
-          {channel === 'web' && targetUrlSource === 'venue' ? (
-            <Text style={styles.fieldHint}>
-              Official venue website suggested. Confirm or replace it with the venue’s booking/ticket portal.
-            </Text>
-          ) : null}
-          {channel === 'web' ? (
-            <View>
-              <Text style={styles.sectionTitle}>Portal sign-in (optional)</Text>
-              <Text style={styles.fieldHint}>Enter credentials for this booking only; they are not saved to your account profile.</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="Portal username or email"
-                autoCapitalize="none"
-                value={portalUsername}
-                onChangeText={setPortalUsername}
-              />
-              <TextInput
-                style={styles.input}
-                placeholder="Portal password"
-                secureTextEntry
-                value={portalPassword}
-                onChangeText={setPortalPassword}
-              />
-            </View>
-          ) : null}
 
           <Text style={styles.sectionTitle}>When?</Text>
           <TouchableOpacity style={styles.pickerButton} onPress={() => openDatePicker('booking')}>
@@ -683,6 +588,25 @@ export function CreateBookingForm({
                       : 'Choose date and time'}
                   </Text>
                 </TouchableOpacity>
+              ) : null}
+              {channel === 'web' ? (
+                <>
+                  <Text style={styles.sectionTitle}>Website login (optional)</Text>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Portal username or email"
+                    autoCapitalize="none"
+                    value={portalUsername}
+                    onChangeText={setPortalUsername}
+                  />
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Portal password"
+                    secureTextEntry
+                    value={portalPassword}
+                    onChangeText={setPortalPassword}
+                  />
+                </>
               ) : null}
               <Text style={styles.sectionTitle}>Extra details</Text>
               <TextInput
@@ -812,9 +736,6 @@ export function CreateBookingForm({
                   <Text style={styles.suggestName}>{item.businessName}</Text>
                   {item.formattedAddress ? (
                     <Text style={styles.suggestAddr}>{item.formattedAddress}</Text>
-                  ) : null}
-                  {item.websiteUri ? (
-                    <Text style={styles.suggestAddr}>{item.websiteUri}</Text>
                   ) : null}
                   {item.phoneNumber ? (
                     <Text style={styles.suggestPhone}>{item.phoneNumber}</Text>
@@ -1122,30 +1043,25 @@ export default function ConciergeAppScreen() {
   const [refreshSignal, setRefreshSignal] = useState(0);
 
   useEffect(() => {
-    if (!supabase) return;
-
     let active = true;
-    supabase.auth.getSession().then(({ data, error }) => {
-      if (!active) return;
-      if (error) {
-        Alert.alert('Authentication Error', error.message);
-      } else {
-        setSession(data.session);
-      }
-      setAuthLoading(false);
-    }).catch((error: unknown) => {
-      if (!active) return;
-      Alert.alert(
-        'Authentication Error',
-        error instanceof Error ? error.message : 'Could not restore your session.'
-      );
-      setAuthLoading(false);
-    });
-
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       setSession(nextSession);
     });
-
+    supabase.auth.getSession()
+      .then(({ data, error }) => {
+        if (!active) return;
+        if (error) Alert.alert('Authentication Error', error.message);
+        setSession(data.session);
+        setAuthLoading(false);
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        Alert.alert(
+          'Authentication Error',
+          error instanceof Error ? error.message : 'Could not restore your sign-in session.'
+        );
+        setAuthLoading(false);
+      });
     return () => {
       active = false;
       subscription.unsubscribe();
@@ -1153,47 +1069,40 @@ export default function ConciergeAppScreen() {
   }, []);
 
   useEffect(() => {
-    if (!session) return;
     registerForPushNotificationsAsync().then(setExpoPushToken);
-  }, [session]);
+  }, []);
 
-  if (!API_BASE_URL || !supabase) {
-    return (
-      <SafeAreaView style={styles.safeArea}>
-        <View style={styles.authConfigError}>
-          <Text style={styles.headerTitle}>App Configuration Needed</Text>
-          <Text style={styles.emptyText}>
-            This build is missing the backend URL or Supabase authentication settings.
-          </Text>
-        </View>
-      </SafeAreaView>
-    );
-  }
-  const supabaseClient = supabase;
+  const handleSignOut = async () => {
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) Alert.alert('Sign Out Error', error.message);
+    } catch (error) {
+      Alert.alert(
+        'Sign Out Error',
+        error instanceof Error ? error.message : 'Could not sign out.'
+      );
+    }
+  };
 
   if (authLoading) {
     return (
       <SafeAreaView style={styles.safeArea}>
-        <ActivityIndicator style={styles.authLoading} size="large" color="#208AEF" />
+        <ActivityIndicator style={{ marginTop: 40 }} size="large" color="#111827" />
       </SafeAreaView>
     );
   }
-
-  if (!session) return <AuthScreen client={supabaseClient} />;
+  if (!session) return <AuthScreen />;
 
   return (
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.topBar}>
-        <View style={styles.topBarHeading}>
-          <Text style={styles.headerTitle}>Concierge AI</Text>
-          <TouchableOpacity
-            onPress={() => {
-              void supabaseClient.auth.signOut().then(({ error }) => {
-                if (error) Alert.alert('Sign Out Failed', error.message);
-              });
-            }}
-          >
-            <Text style={styles.signOutText}>Sign Out</Text>
+        <View style={styles.accountRow}>
+          <View>
+            <Text style={styles.headerTitle}>Concierge AI</Text>
+            {session.user.email ? <Text style={styles.accountEmail}>{session.user.email}</Text> : null}
+          </View>
+          <TouchableOpacity onPress={handleSignOut}>
+            <Text style={styles.signOutText}>Sign out</Text>
           </TouchableOpacity>
         </View>
         <View style={styles.tabSwitch}>
@@ -1217,9 +1126,9 @@ export default function ConciergeAppScreen() {
 
       {activeTab === 'new' ? (
         <CreateBookingForm
+          key={session.user.id}
           expoPushToken={expoPushToken}
           userId={session.user.id}
-          accountEmail={session.user.email || ''}
           onCreated={() => {
             setRefreshSignal((s) => s + 1);
             setActiveTab('list');
@@ -1234,10 +1143,6 @@ export default function ConciergeAppScreen() {
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: '#F9FAFB' },
-  authLoading: { flex: 1 },
-  authConfigError: { flex: 1, justifyContent: 'center', padding: 24 },
-  topBarHeading: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  signOutText: { color: '#1D4ED8', fontSize: 14, fontWeight: '600', padding: 8 },
   topBar: {
     paddingHorizontal: 16,
     paddingVertical: 12,
@@ -1246,6 +1151,9 @@ const styles = StyleSheet.create({
     borderBottomColor: '#E5E7EB',
   },
   headerTitle: { fontSize: 22, fontWeight: '700', color: '#111827', marginBottom: 10 },
+  accountRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  accountEmail: { color: '#6B7280', fontSize: 12, marginTop: -7, marginBottom: 10 },
+  signOutText: { color: '#1D4ED8', fontSize: 13, fontWeight: '600', marginBottom: 10 },
   tabSwitch: { flexDirection: 'row', backgroundColor: '#F3F4F6', borderRadius: 8, padding: 3 },
   tabBtn: { flex: 1, paddingVertical: 8, alignItems: 'center', borderRadius: 6 },
   tabBtnActive: { backgroundColor: '#FFFFFF' },

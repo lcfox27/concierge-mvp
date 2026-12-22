@@ -9,7 +9,7 @@ create table if not exists public.bookings (
 );
 
 alter table public.bookings
-  add column if not exists user_id text,                 -- Supabase user id, or 'admin' for X-API-Key calls
+  add column if not exists user_id text,                 -- Supabase Auth user id
   add column if not exists user_name text,
   add column if not exists user_phone text,
   add column if not exists user_email text,
@@ -59,11 +59,31 @@ alter table public.profiles
 
 create index if not exists profiles_stripe_customer_idx on public.profiles (stripe_customer_id);
 
--- The backend uses the service key, which bypasses row level security. Turning
--- RLS on with no policies stops the app's publishable key from reading these
--- tables directly.
 alter table public.bookings enable row level security;
 alter table public.profiles enable row level security;
+
+drop policy if exists bookings_select_own on public.bookings;
+create policy bookings_select_own
+  on public.bookings for select to authenticated
+  using ((select auth.uid()::text) = user_id);
+
+drop policy if exists bookings_insert_own on public.bookings;
+create policy bookings_insert_own
+  on public.bookings for insert to authenticated
+  with check ((select auth.uid()::text) = user_id);
+
+drop policy if exists profiles_select_own on public.profiles;
+create policy profiles_select_own
+  on public.profiles for select to authenticated
+  using ((select auth.uid()::text) = id);
+
+revoke all on public.bookings from anon, authenticated;
+revoke all on public.profiles from anon, authenticated;
+grant select, insert on public.bookings to authenticated;
+grant select on public.profiles to authenticated;
+
+-- Existing rows owned by 'admin' or with no user_id are intentionally not
+-- visible to signed-in users; reassign only after verifying the real owner.
 
 -- Make PostgREST pick up the new columns immediately.
 notify pgrst, 'reload schema';

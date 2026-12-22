@@ -1,0 +1,189 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1280" viewBox="0 0 1800 1280" role="img" aria-labelledby="title description">
+  <title id="title">Concierge application — end-to-end technical architecture</title>
+  <desc id="description">Architecture diagram showing the Expo mobile app, Supabase authentication and data, Railway FastAPI backend, Google Places, voice and web booking channels, Stripe, Expo push notifications, and deployment services.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto">
+      <path d="M1 1 L11 6 L1 11 Z" fill="#50647f"/>
+    </marker>
+    <marker id="arrow-teal" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto">
+      <path d="M1 1 L11 6 L1 11 Z" fill="#078b83"/>
+    </marker>
+    <style>
+      text { font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #17243a; }
+      .title { font-size: 34px; font-weight: 750; letter-spacing: -0.5px; }
+      .subtitle { font-size: 16px; fill: #607087; }
+      .lane-title { font-size: 14px; font-weight: 750; letter-spacing: 1.1px; fill: #607087; }
+      .card-title { font-size: 19px; font-weight: 700; }
+      .card-copy { font-size: 14px; fill: #506078; }
+      .small { font-size: 12px; fill: #607087; }
+      .step { font-size: 13px; font-weight: 700; fill: #fff; }
+      .pill { font-size: 11px; font-weight: 750; letter-spacing: .4px; }
+      .foot { font-size: 13px; fill: #45566e; }
+      .card { fill: #fff; stroke: #ccd6e2; stroke-width: 1.5; }
+      .blue { fill: #eef5ff; stroke: #8db4e9; }
+      .teal { fill: #e9f8f6; stroke: #71c2ba; }
+      .violet { fill: #f3efff; stroke: #b6a4ed; }
+      .amber { fill: #fff6e8; stroke: #e8be70; }
+      .gray { fill: #f4f6f9; stroke: #cbd4df; }
+      .line { fill: none; stroke: #50647f; stroke-width: 2.2; marker-end: url(#arrow); }
+      .line-teal { fill: none; stroke: #078b83; stroke-width: 2.2; marker-end: url(#arrow-teal); }
+      .dashed { fill: none; stroke: #8795a8; stroke-width: 1.8; stroke-dasharray: 7 6; marker-end: url(#arrow); }
+    </style>
+  </defs>
+
+  <rect width="1800" height="1280" fill="#f7f9fc"/>
+  <rect x="0" y="0" width="1800" height="116" fill="#fff"/>
+  <text x="64" y="58" class="title">Concierge — End-to-End Technical Architecture</text>
+  <text x="64" y="88" class="subtitle">Current repository implementation · request intake, booking execution, result handling, and platform integrations</text>
+  <rect x="1482" y="38" width="246" height="32" rx="16" fill="#e7f6f3"/>
+  <circle cx="1502" cy="54" r="5" fill="#078b83"/>
+  <text x="1515" y="58" class="pill" fill="#087a73">IMPLEMENTED FLOW</text>
+
+  <!-- swimlane backgrounds -->
+  <rect x="48" y="142" width="1704" height="175" rx="18" fill="#f0f5fc"/>
+  <rect x="48" y="336" width="1704" height="205" rx="18" fill="#f5f7fa"/>
+  <rect x="48" y="560" width="1704" height="276" rx="18" fill="#f0f8f7"/>
+  <rect x="48" y="855" width="1704" height="178" rx="18" fill="#f5f7fa"/>
+  <rect x="48" y="1052" width="1704" height="174" rx="18" fill="#fff8ed"/>
+
+  <text x="72" y="170" class="lane-title">1 · CLIENT &amp; IDENTITY</text>
+  <text x="72" y="364" class="lane-title">2 · API, AUTHORIZATION &amp; DATA</text>
+  <text x="72" y="588" class="lane-title">3 · REQUEST DISPATCH &amp; BOOKING WORKERS</text>
+  <text x="72" y="883" class="lane-title">4 · CALLBACK, RESULT &amp; USER UPDATE</text>
+  <text x="72" y="1080" class="lane-title">5 · BILLING &amp; DELIVERY / BUILD SERVICES</text>
+
+  <!-- Client lane -->
+  <rect x="98" y="194" width="310" height="96" rx="14" class="card blue"/>
+  <circle cx="124" cy="220" r="15" fill="#2869bb"/><text x="120" y="225" class="step">1</text>
+  <text x="150" y="224" class="card-title">Expo / React Native app</text>
+  <text x="120" y="251" class="card-copy">mobile/src · request form · booking list</text>
+  <text x="120" y="273" class="small">Push token + calendar file sharing</text>
+
+  <rect x="500" y="194" width="310" height="96" rx="14" class="card violet"/>
+  <text x="524" y="225" class="card-title">Supabase Auth</text>
+  <text x="524" y="251" class="card-copy">Sign-in, session persistence, token refresh</text>
+  <text x="524" y="273" class="small">Client sends access token as Bearer</text>
+  <path d="M408 242 H492" class="line"/>
+
+  <rect x="1160" y="194" width="500" height="96" rx="14" class="card gray"/>
+  <text x="1184" y="225" class="card-title">Expo runtime / EAS</text>
+  <text x="1184" y="251" class="card-copy">Build, app updates, notification token registration</text>
+  <text x="1184" y="273" class="small">iOS bundle configured; no Apple sign-in/payment integration</text>
+  <path d="M1160 209 V183 H430 V209" class="dashed"/>
+  <text x="760" y="179" class="small">EAS builds / updates app</text>
+
+  <!-- API and data lane -->
+  <rect x="98" y="388" width="490" height="118" rx="14" class="card blue"/>
+  <circle cx="124" cy="414" r="15" fill="#2869bb"/><text x="120" y="419" class="step">2</text>
+  <text x="150" y="418" class="card-title">Railway-hosted FastAPI backend</text>
+  <text x="120" y="446" class="card-copy">POST /bookings · auth check · optional subscription gate</text>
+  <text x="120" y="469" class="small">Google venue enrichment · encrypt portal password</text>
+  <text x="120" y="490" class="small">backend/main.py · Dockerfile · Railway $PORT</text>
+
+  <rect x="710" y="388" width="440" height="118" rx="14" class="card violet"/>
+  <text x="734" y="418" class="card-title">Supabase Postgres</text>
+  <text x="734" y="446" class="card-copy">bookings · profiles · row-level security</text>
+  <text x="734" y="469" class="small">User-scoped insert/read: caller token + publishable key</text>
+  <text x="734" y="490" class="small">Worker outcomes: server-side service key</text>
+  <path d="M588 430 H702" class="line"/>
+  <text x="610" y="416" class="small">save request</text>
+  <path d="M710 476 H596" class="dashed"/>
+  <text x="614" y="499" class="small">read/update</text>
+
+  <rect x="1270" y="388" width="390" height="118" rx="14" class="card gray"/>
+  <text x="1294" y="418" class="card-title">Google Places API</text>
+  <text x="1294" y="446" class="card-copy">Venue search / phone / address / Maps URL</text>
+  <text x="1294" y="469" class="small">Called for voice-channel lookup and optional enrichment</text>
+  <text x="1294" y="490" class="small">Not Google sign-in</text>
+  <path d="M588 458 H1262" class="dashed"/>
+  <text x="1000" y="447" class="small">conditional lookup</text>
+  <path d="M520 388 V307 H655 V298" class="line"/>
+  <text x="668" y="317" class="small">validate user token</text>
+  <path d="M250 290 V378" class="line"/>
+  <text x="270" y="345" class="small">POST /bookings</text>
+  <text x="270" y="363" class="small">Bearer token</text>
+
+  <!-- Dispatch lane -->
+  <rect x="98" y="618" width="250" height="130" rx="14" class="card teal"/>
+  <circle cx="124" cy="644" r="15" fill="#078b83"/><text x="120" y="649" class="step">3</text>
+  <text x="150" y="648" class="card-title">APScheduler</text>
+  <text x="120" y="678" class="card-copy">Run now or at trigger_at</text>
+  <text x="120" y="701" class="small">Scheduled jobs are in-process;</text>
+  <text x="120" y="720" class="small">rows reload on service startup</text>
+  <path d="M343 506 V610" class="line"/>
+
+  <rect x="430" y="618" width="208" height="130" rx="14" class="card teal"/>
+  <text x="454" y="652" class="card-title">Channel router</text>
+  <text x="454" y="682" class="card-copy">voice or web</text>
+  <text x="454" y="708" class="small">execute_booking()</text>
+  <path d="M348 683 H422" class="line-teal"/>
+
+  <rect x="724" y="602" width="376" height="104" rx="14" class="card teal"/>
+  <text x="748" y="634" class="card-title">Voice · Vapi outbound agent</text>
+  <text x="748" y="660" class="card-copy">Calls venue phone; handles IVR and dialogue</text>
+  <text x="748" y="684" class="small">Configured: OpenAI model · ElevenLabs · Deepgram</text>
+  <rect x="724" y="720" width="376" height="82" rx="14" class="card gray"/>
+  <text x="748" y="751" class="card-title">Venue / business phone</text>
+  <text x="748" y="778" class="card-copy">Dining · golf · fitness · doctor · ticket requests</text>
+  <path d="M638 655 H716" class="line-teal"/>
+  <path d="M912 706 V712" class="line-teal"/>
+
+  <rect x="1192" y="602" width="468" height="104" rx="14" class="card teal"/>
+  <text x="1216" y="634" class="card-title">Web · Playwright worker</text>
+  <text x="1216" y="660" class="card-copy">Opens submitted target URL; routes by site domain</text>
+  <text x="1216" y="684" class="small">Site-specific handlers + generic form fallback</text>
+  <rect x="1192" y="720" width="468" height="82" rx="14" class="card gray"/>
+  <text x="1216" y="748" class="card-title">Resy · OpenTable · Tock</text>
+  <text x="1216" y="774" class="card-copy">Mindbody · ForeUP · generic URL</text>
+  <path d="M638 696 H674 V654 H1184" class="line-teal"/>
+  <path d="M1426 706 V712" class="line-teal"/>
+  <rect x="1448" y="614" width="188" height="28" rx="14" fill="#fff1d7"/>
+  <text x="1463" y="633" class="pill" fill="#895800">NO TICKETMASTER API</text>
+
+  <!-- Return lane -->
+  <rect x="98" y="906" width="520" height="96" rx="14" class="card blue"/>
+  <circle cx="124" cy="932" r="15" fill="#2869bb"/><text x="120" y="937" class="step">4</text>
+  <text x="150" y="936" class="card-title">Webhook / worker outcome</text>
+  <text x="120" y="965" class="card-copy">Vapi signed callback; web worker returns result directly</text>
+  <text x="120" y="987" class="small">Status, booked time, notes, confirmation, transcript</text>
+
+  <rect x="710" y="906" width="440" height="96" rx="14" class="card violet"/>
+  <text x="734" y="936" class="card-title">Persist final booking</text>
+  <text x="734" y="965" class="card-copy">Supabase update · create ICS when confirmed</text>
+  <text x="734" y="987" class="small">Vapi retries selected no-answer outcomes</text>
+  <path d="M348 748 V836 H358 V898" class="line"/>
+  <path d="M1426 802 V836 H358 V898" class="line"/>
+  <path d="M618 954 H702" class="line"/>
+  <path d="M930 506 V898" class="dashed"/>
+
+  <rect x="1270" y="906" width="390" height="96" rx="14" class="card teal"/>
+  <text x="1294" y="936" class="card-title">Expo Push Service</text>
+  <text x="1294" y="965" class="card-copy">Push result + booking ID / ICS payload</text>
+  <text x="1294" y="987" class="small">App also refreshes bookings by API polling</text>
+  <path d="M1150 954 H1262" class="line-teal"/>
+  <path d="M1270 986 H1080 V300 H408" class="line-teal"/>
+  <text x="1092" y="890" class="small">push / refresh</text>
+
+  <!-- Billing and delivery lane -->
+  <rect x="98" y="1102" width="490" height="94" rx="14" class="card amber"/>
+  <text x="122" y="1133" class="card-title">Stripe billing (backend-supported)</text>
+  <text x="122" y="1160" class="card-copy">Checkout endpoint + signature-verified webhook</text>
+  <text x="122" y="1182" class="small">Current mobile app has no checkout flow; legacy client route differs</text>
+
+  <rect x="710" y="1102" width="440" height="94" rx="14" class="card gray"/>
+  <text x="734" y="1133" class="card-title">Git repository</text>
+  <text x="734" y="1160" class="card-copy">Source control and input to builds/deploys</text>
+  <text x="734" y="1182" class="small">No tracked GitHub Actions / Railway deploy workflow found</text>
+
+  <rect x="1270" y="1102" width="390" height="94" rx="14" class="card gray"/>
+  <text x="1294" y="1133" class="card-title">Apple / device calendar</text>
+  <text x="1294" y="1160" class="card-copy">Native share sheet opens generated .ics file</text>
+  <text x="1294" y="1182" class="small">No Apple sign-in or payment integration</text>
+
+  <path d="M98 506 H76 V1149 H90" class="dashed"/>
+  <path d="M348 1002 V1088" class="dashed"/>
+  <path d="M930 1002 V1088" class="dashed"/>
+
+  <text x="64" y="1248" class="small">Solid arrows = request/result path · Dashed arrows = conditional, polling, or platform/build relationship</text>
+  <text x="1730" y="1248" text-anchor="end" class="small">Source map: mobile/src · backend/main.py · backend/web_adapters.py · supabase/schema.sql</text>
+</svg>

@@ -25,6 +25,34 @@ In the output, you'll find options to open the app in a
 
 You can start developing by editing the files inside the **src/app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
 
+## Authentication configuration
+
+The app signs in with Supabase Auth and uses the user's access token for
+backend requests. `EXPO_PUBLIC_SUPABASE_URL` and
+`EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` can override the existing project
+configuration for a different build target. These are client-facing project
+values; never add a service-role or backend admin key to Expo configuration.
+Remove `EXPO_PUBLIC_APP_API_KEY` from local and EAS environments; the backend
+no longer accepts it.
+
+## Build and submit to TestFlight
+
+Run these commands from this `mobile` directory. EAS builds in the cloud, so
+local Xcode is not required.
+
+```bash
+npm ci
+npx eas-cli@latest login
+npx eas-cli@latest whoami
+npx eas-cli@latest build --platform ios --profile production
+npx eas-cli@latest submit --platform ios --profile production
+```
+
+The Expo account must have access to the linked Concierge project, and the
+submit step requires its App Store Connect access. Railway login is only needed
+separately when inspecting or deploying the backend; it is not required to
+build the mobile app.
+
 ## Get a fresh project
 
 When you're ready, run:

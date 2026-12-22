@@ -7,4 +7,22 @@ module.exports = defineConfig([
   {
     ignores: ['dist/*'],
   },
+  {
+    settings: {
+      'import/resolver': {
+        typescript: {
+          project: './tsconfig.json',
+          alwaysTryTypes: true,
+        },
+        node: true,
+      },
+    },
+  },
+  {
+    files: ['src/app/_layout.tsx', 'src/components/animated-icon.tsx'],
+    rules: {
+      // TypeScript validates these platform-specific Expo exports; eslint-plugin-import misreads them.
+      'import/namespace': 'off',
+    },
+  },
 ]);
