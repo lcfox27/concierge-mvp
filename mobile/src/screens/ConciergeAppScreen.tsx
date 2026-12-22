@@ -456,6 +456,8 @@ export function CreateBookingForm({
       setVenueName('');
       setVenuePhone('');
       setVenuePhoneSource(null);
+      setPortalUsername('');
+      setPortalPassword('');
       setExtraDetails('');
       onCreated();
     } catch (err: any) {
@@ -511,6 +513,8 @@ export function CreateBookingForm({
             value={venueName}
             onChangeText={(value) => {
               setVenueName(value);
+              setPortalUsername('');
+              setPortalPassword('');
               if (targetUrlSource === 'venue') {
                 setTargetUrl('');
                 setTargetUrlSource(null);
@@ -561,6 +565,26 @@ export function CreateBookingForm({
             <Text style={styles.fieldHint}>
               Official venue website suggested. Confirm or replace it with the venue’s booking/ticket portal.
             </Text>
+          ) : null}
+          {channel === 'web' ? (
+            <View>
+              <Text style={styles.sectionTitle}>Portal sign-in (optional)</Text>
+              <Text style={styles.fieldHint}>Enter credentials for this booking only; they are not saved to your account profile.</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="Portal username or email"
+                autoCapitalize="none"
+                value={portalUsername}
+                onChangeText={setPortalUsername}
+              />
+              <TextInput
+                style={styles.input}
+                placeholder="Portal password"
+                secureTextEntry
+                value={portalPassword}
+                onChangeText={setPortalPassword}
+              />
+            </View>
           ) : null}
 
           <Text style={styles.sectionTitle}>When?</Text>
@@ -659,25 +683,6 @@ export function CreateBookingForm({
                       : 'Choose date and time'}
                   </Text>
                 </TouchableOpacity>
-              ) : null}
-              {channel === 'web' ? (
-                <>
-                  <Text style={styles.sectionTitle}>Website login (optional)</Text>
-                  <TextInput
-                    style={styles.input}
-                    placeholder="Portal username or email"
-                    autoCapitalize="none"
-                    value={portalUsername}
-                    onChangeText={setPortalUsername}
-                  />
-                  <TextInput
-                    style={styles.input}
-                    placeholder="Portal password"
-                    secureTextEntry
-                    value={portalPassword}
-                    onChangeText={setPortalPassword}
-                  />
-                </>
               ) : null}
               <Text style={styles.sectionTitle}>Extra details</Text>
               <TextInput

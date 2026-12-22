@@ -5,6 +5,9 @@
 - Supabase email/password sign-in remains available.
 - Apple and Google buttons use Supabase OAuth through Expo WebBrowser and the app callback `conciergemvp://auth/callback`.
 - The signed-in profile stores name, contact email, phone, and provider selections (`using` or `interested`).
+- The mobile booking form loads and updates contact details from the signed-in profile, with a per-user device cache as a fallback.
+- Web bookings can suggest the venue's official website as an editable starting URL; this does not establish which reservation or ticket provider the venue accepts.
+- Portal credentials are optional per booking and are not saved to the account profile.
 - Provider selections are preferences only. They do not connect accounts or send user data to those providers.
 - Concierge does not collect provider passwords or payment-card numbers in this onboarding flow.
 
