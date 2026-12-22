@@ -1,89 +1,221 @@
--- Tables the backend (backend/main.py) reads and writes through the Supabase
--- service key. Safe to run more than once: it creates what is missing and adds
--- any missing columns to tables you already have.
--- Run in the Supabase dashboard: SQL Editor -> New query -> paste -> Run.
+--
+-- PostgreSQL database dump
+--
 
-create table if not exists public.bookings (
-  id text primary key,
-  created_at timestamptz not null default now()
+\restrict 6DIjSbI0uNV9eOjcXqJiyyihfxhoO5olLWZeYdzphZMg1UlMMezOURm6DCum5yH
+
+-- Dumped from database version 17.12
+-- Dumped by pg_dump version 17.12
+
+SET statement_timeout = 0;
+SET lock_timeout = 0;
+SET idle_in_transaction_session_timeout = 0;
+SET transaction_timeout = 0;
+SET client_encoding = 'UTF8';
+SET standard_conforming_strings = on;
+SELECT pg_catalog.set_config('search_path', '', false);
+SET check_function_bodies = false;
+SET xmloption = content;
+SET client_min_messages = warning;
+SET row_security = off;
+
+--
+-- Name: public; Type: SCHEMA; Schema: -; Owner: -
+--
+
+CREATE SCHEMA public;
+
+
+--
+-- Name: SCHEMA public; Type: COMMENT; Schema: -; Owner: -
+--
+
+COMMENT ON SCHEMA public IS 'standard public schema';
+
+
+SET default_tablespace = '';
+
+SET default_table_access_method = heap;
+
+--
+-- Name: bookings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.bookings (
+    id text NOT NULL,
+    user_name text,
+    user_phone text,
+    user_email text,
+    expo_push_token text,
+    booking_type text,
+    venue_name text,
+    venue_phone text,
+    target_date text,
+    preferred_time text,
+    fallback_window text,
+    party_size integer,
+    trigger_at text,
+    status text,
+    attempts integer DEFAULT 0,
+    booked_time text,
+    confirmation_number text,
+    notes text,
+    transcript text,
+    ics_base64 text,
+    created_at timestamp with time zone DEFAULT now(),
+    channel text DEFAULT 'voice'::text,
+    target_url text,
+    portal_username text,
+    extra_details text,
+    user_id text,
+    venue_address text,
+    maps_url text,
+    vapi_call_id text,
+    portal_password text DEFAULT ''::text
 );
 
-alter table public.bookings
-  add column if not exists user_id text,                 -- Supabase Auth user id
-  add column if not exists user_name text,
-  add column if not exists user_phone text,
-  add column if not exists user_email text,
-  add column if not exists expo_push_token text default '',
-  add column if not exists booking_type text,
-  add column if not exists channel text default 'voice',
-  add column if not exists venue_name text,
-  add column if not exists venue_phone text default '',
-  add column if not exists venue_address text default '',
-  add column if not exists maps_url text default '',
-  add column if not exists target_url text default '',
-  add column if not exists portal_username text default '',
-  add column if not exists portal_password text default '',  -- stored Fernet-encrypted by the backend
-  add column if not exists target_date text,
-  add column if not exists preferred_time text,
-  add column if not exists fallback_window text,
-  add column if not exists party_size integer default 1,
-  add column if not exists extra_details text default '',
-  add column if not exists trigger_at timestamptz,
-  add column if not exists status text default 'scheduled',
-  add column if not exists attempts integer default 0,
-  add column if not exists notes text,
-  add column if not exists booked_time text,
-  add column if not exists confirmation_number text,
-  add column if not exists vapi_call_id text,
-  add column if not exists transcript text,
-  add column if not exists ics_base64 text;
 
-create index if not exists bookings_user_id_idx on public.bookings (user_id);
-create index if not exists bookings_status_idx on public.bookings (status);
-create index if not exists bookings_vapi_call_id_idx on public.bookings (vapi_call_id);
+--
+-- Name: profiles; Type: TABLE; Schema: public; Owner: -
+--
 
-create table if not exists public.profiles (
-  id text primary key,
-  updated_at timestamptz default now()
+CREATE TABLE public.profiles (
+    id uuid NOT NULL,
+    email text,
+    stripe_customer_id text,
+    subscription_status text DEFAULT 'inactive'::text,
+    updated_at timestamp with time zone DEFAULT now(),
+    user_name text DEFAULT ''::text,
+    user_phone text DEFAULT ''::text,
+    user_email text DEFAULT ''::text,
+    providers_using jsonb DEFAULT '[]'::jsonb NOT NULL,
+    providers_interested jsonb DEFAULT '[]'::jsonb NOT NULL,
+    profile_setup_complete boolean DEFAULT false NOT NULL
 );
 
-alter table public.profiles
-  add column if not exists stripe_customer_id text,
-  add column if not exists subscription_status text default 'inactive',
-  add column if not exists user_name text default '',
-  add column if not exists user_email text default '',
-  add column if not exists user_phone text default '',
-  add column if not exists providers_using jsonb not null default '[]'::jsonb,
-  add column if not exists providers_interested jsonb not null default '[]'::jsonb,
-  add column if not exists profile_setup_complete boolean not null default false;
 
-create index if not exists profiles_stripe_customer_idx on public.profiles (stripe_customer_id);
+--
+-- Name: subscribers; Type: TABLE; Schema: public; Owner: -
+--
 
-alter table public.bookings enable row level security;
-alter table public.profiles enable row level security;
+CREATE TABLE public.subscribers (
+    email text NOT NULL,
+    stripe_customer_id text,
+    stripe_subscription_id text,
+    plan text,
+    status text,
+    updated_at timestamp with time zone DEFAULT now()
+);
 
-drop policy if exists bookings_select_own on public.bookings;
-create policy bookings_select_own
-  on public.bookings for select to authenticated
-  using ((select auth.uid()::text) = user_id);
 
-drop policy if exists bookings_insert_own on public.bookings;
-create policy bookings_insert_own
-  on public.bookings for insert to authenticated
-  with check ((select auth.uid()::text) = user_id);
+--
+-- Name: bookings bookings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
 
-drop policy if exists profiles_select_own on public.profiles;
-create policy profiles_select_own
-  on public.profiles for select to authenticated
-  using ((select auth.uid()::text) = id);
+ALTER TABLE ONLY public.bookings
+    ADD CONSTRAINT bookings_pkey PRIMARY KEY (id);
 
-revoke all on public.bookings from anon, authenticated;
-revoke all on public.profiles from anon, authenticated;
-grant select, insert on public.bookings to authenticated;
-grant select on public.profiles to authenticated;
 
--- Existing rows owned by 'admin' or with no user_id are intentionally not
--- visible to signed-in users; reassign only after verifying the real owner.
+--
+-- Name: profiles profiles_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
 
--- Make PostgREST pick up the new columns immediately.
-notify pgrst, 'reload schema';
+ALTER TABLE ONLY public.profiles
+    ADD CONSTRAINT profiles_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: subscribers subscribers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.subscribers
+    ADD CONSTRAINT subscribers_pkey PRIMARY KEY (email);
+
+
+--
+-- Name: bookings_status_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX bookings_status_idx ON public.bookings USING btree (status);
+
+
+--
+-- Name: bookings_user_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX bookings_user_id_idx ON public.bookings USING btree (user_id);
+
+
+--
+-- Name: bookings_vapi_call_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX bookings_vapi_call_id_idx ON public.bookings USING btree (vapi_call_id);
+
+
+--
+-- Name: profiles_stripe_customer_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX profiles_stripe_customer_idx ON public.profiles USING btree (stripe_customer_id);
+
+
+--
+-- Name: bookings; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.bookings ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: bookings bookings_insert_own; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY bookings_insert_own ON public.bookings FOR INSERT TO authenticated WITH CHECK ((( SELECT (auth.uid())::text AS uid) = user_id));
+
+
+--
+-- Name: bookings bookings_select_own; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY bookings_select_own ON public.bookings FOR SELECT TO authenticated USING ((( SELECT (auth.uid())::text AS uid) = user_id));
+
+
+--
+-- Name: profiles; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: profiles profiles_insert_own; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY profiles_insert_own ON public.profiles FOR INSERT TO authenticated WITH CHECK ((( SELECT (auth.uid())::text AS uid) = (id)::text));
+
+
+--
+-- Name: profiles profiles_select_own; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY profiles_select_own ON public.profiles FOR SELECT TO authenticated USING ((( SELECT (auth.uid())::text AS uid) = (id)::text));
+
+
+--
+-- Name: profiles profiles_update_own; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY profiles_update_own ON public.profiles FOR UPDATE TO authenticated USING ((( SELECT (auth.uid())::text AS uid) = (id)::text)) WITH CHECK ((( SELECT (auth.uid())::text AS uid) = (id)::text));
+
+
+--
+-- Name: subscribers; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.subscribers ENABLE ROW LEVEL SECURITY;
+
+--
+-- PostgreSQL database dump complete
+--
+
+\unrestrict 6DIjSbI0uNV9eOjcXqJiyyihfxhoO5olLWZeYdzphZMg1UlMMezOURm6DCum5yH
+
