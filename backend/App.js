@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   StyleSheet,
   Text,
@@ -6,6 +6,7 @@ import {
   TextInput,
   TouchableOpacity,
   ScrollView,
+  Modal,
   Alert,
   Platform,
   Linking,
@@ -15,12 +16,15 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createClient } from '@supabase/supabase-js';
 import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
-import * as FileSystem from 'expo-file-system';
+import { AndroidImportance } from 'expo-notifications';
+import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
+import * as WebBrowser from 'expo-web-browser';
 
 const BACKEND_URL = 'https://concierge-mvp-production.up.railway.app';
 const SUPABASE_URL = 'https://dlzazepetcujlejyallw.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_uWb4Q61erccFqoXE7Xc5ig_nYeMW1Wk';
+const AUTH_REDIRECT_URL = 'conciergemvp://auth/callback';
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
   auth: {
@@ -48,14 +52,82 @@ const CATEGORIES = [
   { id: 'event tickets', label: 'Tickets' },
 ];
 
-// Parses a Supabase auth link such as conciergemvp://reset#access_token=...&refresh_token=...&type=recovery
+const SERVICE_PROVIDERS = [
+  { id: 'resy', name: 'Resy', category: 'Dining' },
+  { id: 'opentable', name: 'OpenTable', category: 'Dining' },
+  { id: 'tock', name: 'Tock', category: 'Dining' },
+  { id: 'yelp', name: 'Yelp', category: 'Dining' },
+  { id: 'foreup', name: 'ForeUP', category: 'Golf' },
+  { id: 'mindbody', name: 'Mindbody', category: 'Classes' },
+  { id: 'teladoc', name: 'Teladoc', category: 'Doctors' },
+  { id: 'zocdoc', name: 'Zocdoc', category: 'Doctors' },
+  { id: 'ticketsource', name: 'TicketSource', category: 'Tickets' },
+  { id: 'ticketmaster', name: 'Ticketmaster', category: 'Tickets' },
+];
+
+async function readApiResponse(response) {
+  const body = await response.text();
+  if (!body) {
+    throw new Error(`The server returned an empty response (HTTP ${response.status}).`);
+  }
+
+  let data;
+  try {
+    data = JSON.parse(body);
+  } catch {
+    const contentType = response.headers.get('content-type');
+    const responseType = contentType ? `, ${contentType}` : '';
+    throw new Error(`The server returned an invalid response (HTTP ${response.status}${responseType}).`);
+  }
+
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error(`The server returned an invalid response (HTTP ${response.status}).`);
+  }
+
+  if (!response.ok) {
+    throw new Error(
+      typeof data.detail === 'string' ? data.detail : `The server returned HTTP ${response.status}.`
+    );
+  }
+  return data;
+}
+
+WebBrowser.maybeCompleteAuthSession();
+
+// Parses either Supabase PKCE callback URLs or email links with token fragments.
 function parseAuthLink(url) {
-  if (!url || !url.includes('#')) return null;
+  if (!url) return null;
   const params = {};
-  url.split('#')[1].split('&').forEach((pair) => {
+  const query = url.split('?')[1]?.split('#')[0] || '';
+  const fragment = url.split('#')[1] || '';
+  `${query}&${fragment}`.split('&').forEach((pair) => {
     const [k, v = ''] = pair.split('=');
     if (k) params[decodeURIComponent(k)] = decodeURIComponent(v.replace(/\+/g, ' '));
   });
+  return Object.keys(params).length ? params : null;
+}
+
+const handledAuthCodes = new Set();
+
+async function completeAuthLink(url) {
+  const params = parseAuthLink(url);
+  if (!params) return null;
+  if (params.error_description) throw new Error(params.error_description);
+
+  if (params.code && !handledAuthCodes.has(params.code)) {
+    handledAuthCodes.add(params.code);
+    const { error } = await supabase.auth.exchangeCodeForSession(params.code);
+    if (error) {
+      handledAuthCodes.delete(params.code);
+      throw error;
+    }
+  } else if (params.access_token && params.refresh_token) {
+    const { error } = await supabase.auth.setSession({
+      access_token: params.access_token,
+      refresh_token: params.refresh_token,
+    });
+    if (error) throw error;
+  }
   return params;
 }
 
@@ -83,13 +155,20 @@ export default function App() {
   const [partySize, setPartySize] = useState('2');
   const [extraDetails, setExtraDetails] = useState('');
   const [userName, setUserName] = useState('');
+  const [userEmail, setUserEmail] = useState('');
   const [userPhone, setUserPhone] = useState('');
+  const [providersUsing, setProvidersUsing] = useState([]);
+  const [providersInterested, setProvidersInterested] = useState([]);
+  const [profileLoaded, setProfileLoaded] = useState(false);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileModalVisible, setProfileModalVisible] = useState(false);
   const [triggerAt, setTriggerAt] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [bookings, setBookings] = useState([]);
 
   const notificationListener = useRef();
   const responseListener = useRef();
+  const profilePromptedUser = useRef(null);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session: currentSession } }) => {
@@ -106,25 +185,66 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    const userId = session?.user?.id;
+    const accessToken = session?.access_token;
+
+    Promise.resolve().then(async () => {
+      if (!userId || !accessToken) {
+        if (active) {
+          setUserName('');
+          setUserEmail('');
+          setUserPhone('');
+          setProvidersUsing([]);
+          setProvidersInterested([]);
+          setProfileLoaded(false);
+          setProfileModalVisible(false);
+        }
+        return;
+      }
+
+      setProfileLoaded(false);
+      try {
+        const response = await fetch(`${BACKEND_URL}/profile`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        const profile = await readApiResponse(response);
+        if (!active) return;
+
+        const email = profile.user_email || session.user?.email || '';
+        setUserName(profile.user_name || '');
+        setUserEmail(email);
+        setUserPhone(profile.user_phone || '');
+        setProvidersUsing(profile.providers_using || []);
+        setProvidersInterested(profile.providers_interested || []);
+        setProfileLoaded(true);
+
+        if (!profile.profile_setup_complete && profilePromptedUser.current !== userId) {
+          profilePromptedUser.current = userId;
+          setProfileModalVisible(true);
+        }
+      } catch (error) {
+        if (active) {
+          setProfileLoaded(true);
+          Alert.alert('Profile Unavailable', error.message);
+        }
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [session?.user?.id, session?.user?.email, session?.access_token]);
+
   // Email links (confirm signup, reset password) open the app with tokens in the URL.
   useEffect(() => {
     const handleUrl = async (url) => {
-      const params = parseAuthLink(url);
-      if (!params) return;
-      if (params.error_description) {
-        Alert.alert('Link problem', params.error_description);
-        return;
-      }
-      if (params.access_token && params.refresh_token) {
-        const { error } = await supabase.auth.setSession({
-          access_token: params.access_token,
-          refresh_token: params.refresh_token,
-        });
-        if (error) {
-          Alert.alert('Link problem', error.message);
-          return;
-        }
-        if (params.type === 'recovery') setRecoveryMode(true);
+      try {
+        const params = await completeAuthLink(url);
+        if (params?.type === 'recovery') setRecoveryMode(true);
+      } catch (error) {
+        Alert.alert('Link problem', error.message);
       }
     };
     Linking.getInitialURL().then(handleUrl).catch(() => {});
@@ -132,7 +252,7 @@ export default function App() {
     return () => sub.remove();
   }, []);
 
-  const fetchBookings = async (activeSession = session) => {
+  const fetchBookings = useCallback(async (activeSession = session) => {
     if (!activeSession?.access_token) return;
     try {
       const res = await fetch(`${BACKEND_URL}/bookings`, {
@@ -142,12 +262,42 @@ export default function App() {
         const data = await res.json();
         setBookings(Array.isArray(data) ? data : []);
       }
-    } catch (e) {}
-  };
+    } catch (_error) {}
+  }, [session]);
+
+  const handleOpenIcsFile = useCallback(async (icsBase64, bookingId = 'booking') => {
+    try {
+      const fileUri = `${FileSystem.cacheDirectory}concierge_${bookingId}.ics`;
+      await FileSystem.writeAsStringAsync(fileUri, icsBase64, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+      const canShare = await Sharing.isAvailableAsync();
+      if (canShare) {
+        await Sharing.shareAsync(fileUri, {
+          mimeType: 'text/calendar',
+          dialogTitle: 'Add Event to Calendar',
+          UTI: 'com.apple.ical.ics',
+        });
+      }
+    } catch (_error) {
+      Alert.alert('Calendar Error', 'Could not open the .ics calendar invite.');
+    }
+  }, []);
+
+  const promptSaveCalendar = useCallback((icsBase64, bookingId) => {
+    Alert.alert(
+      'Confirmed!',
+      'Would you like to add this event to your calendar now?',
+      [
+        { text: 'Later', style: 'cancel' },
+        { text: 'Add to Calendar', onPress: () => handleOpenIcsFile(icsBase64, bookingId) },
+      ]
+    );
+  }, [handleOpenIcsFile]);
 
   useEffect(() => {
     if (!session) {
-      setBookings([]);
+      Promise.resolve().then(() => setBookings([]));
       return;
     }
 
@@ -155,7 +305,7 @@ export default function App() {
       if (token) setExpoPushToken(token);
     });
 
-    fetchBookings(session);
+    Promise.resolve().then(() => fetchBookings(session));
     const interval = setInterval(() => fetchBookings(session), 4000);
 
     notificationListener.current = Notifications.addNotificationReceivedListener((notification) => {
@@ -179,7 +329,7 @@ export default function App() {
       notificationListener.current?.remove();
       responseListener.current?.remove();
     };
-  }, [session]);
+  }, [session, fetchBookings, promptSaveCalendar, handleOpenIcsFile]);
 
   const handleSelectCategory = (catId) => {
     setBookingType(catId);
@@ -223,6 +373,82 @@ export default function App() {
     }
   };
 
+  const handleOAuthSignIn = async (provider) => {
+    setAuthBusy(true);
+    try {
+      const { data, error } = await supabase.auth.signInWithOAuth({
+        provider,
+        options: { redirectTo: AUTH_REDIRECT_URL, skipBrowserRedirect: true },
+      });
+      if (error) throw error;
+      if (!data.url) throw new Error('The sign-in provider did not return an authorization URL.');
+
+      const result = await WebBrowser.openAuthSessionAsync(data.url, AUTH_REDIRECT_URL);
+      if (result.type === 'success') {
+        const params = await completeAuthLink(result.url);
+        if (params?.error) throw new Error(params.error_description || 'Sign-in was not completed.');
+      }
+    } catch (error) {
+      Alert.alert('Sign-In Error', error.message || 'Could not sign in with this provider.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const saveProfile = async () => {
+    if (!session?.access_token) return;
+    if (!userName.trim() || !userEmail.trim() || !userPhone.trim()) {
+      Alert.alert('Complete Your Contact Info', 'Enter your name, email, and phone number to continue.');
+      return;
+    }
+
+    setProfileSaving(true);
+    try {
+      const response = await fetch(`${BACKEND_URL}/profile`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({
+          user_name: userName.trim(),
+          user_email: userEmail.trim(),
+          user_phone: userPhone.trim(),
+          providers_using: providersUsing,
+          providers_interested: providersInterested,
+        }),
+      });
+      const data = await readApiResponse(response);
+      setUserName(data.user_name || '');
+      setUserEmail(data.user_email || '');
+      setUserPhone(data.user_phone || '');
+      setProvidersUsing(data.providers_using || []);
+      setProvidersInterested(data.providers_interested || []);
+      profilePromptedUser.current = session.user.id;
+      setProfileModalVisible(false);
+      Alert.alert('Profile Saved', 'Your contact details will be used to prefill future bookings.');
+    } catch (error) {
+      Alert.alert('Profile Not Saved', error.message || 'Your profile could not be saved.');
+    } finally {
+      setProfileSaving(false);
+    }
+  };
+
+  const setProviderPreference = (providerId, preference) => {
+    if (preference === 'using') {
+      setProvidersUsing((current) => current.includes(providerId)
+        ? current.filter((id) => id !== providerId)
+        : [...current, providerId]);
+      setProvidersInterested((current) => current.filter((id) => id !== providerId));
+      return;
+    }
+
+    setProvidersInterested((current) => current.includes(providerId)
+      ? current.filter((id) => id !== providerId)
+      : [...current, providerId]);
+    setProvidersUsing((current) => current.filter((id) => id !== providerId));
+  };
+
   const handleForgotPassword = async () => {
     if (!authEmail.trim()) {
       Alert.alert('Enter your email', 'Type your email above, then tap Forgot password again.');
@@ -264,36 +490,6 @@ export default function App() {
   const handleSignOut = async () => {
     await supabase.auth.signOut();
     setSession(null);
-  };
-
-  const promptSaveCalendar = (icsBase64, bookingId) => {
-    Alert.alert(
-      'Confirmed!',
-      'Would you like to add this event to your calendar now?',
-      [
-        { text: 'Later', style: 'cancel' },
-        { text: 'Add to Calendar', onPress: () => handleOpenIcsFile(icsBase64, bookingId) },
-      ]
-    );
-  };
-
-  const handleOpenIcsFile = async (icsBase64, bookingId = 'booking') => {
-    try {
-      const fileUri = `${FileSystem.cacheDirectory}concierge_${bookingId}.ics`;
-      await FileSystem.writeAsStringAsync(fileUri, icsBase64, {
-        encoding: FileSystem.EncodingType.Base64,
-      });
-      const canShare = await Sharing.isAvailableAsync();
-      if (canShare) {
-        await Sharing.shareAsync(fileUri, {
-          mimeType: 'text/calendar',
-          dialogTitle: 'Add Event to Calendar',
-          UTI: 'com.apple.ical.ics',
-        });
-      }
-    } catch (err) {
-      Alert.alert('Calendar Error', 'Could not open the .ics calendar invite.');
-    }
   };
 
   const startFoundingCheckout = async () => {
@@ -348,7 +544,7 @@ export default function App() {
       const payload = {
         user_name: userName,
         user_phone: userPhone,
-        user_email: session?.user?.email || 'guest@example.com',
+        user_email: userEmail || session?.user?.email || 'guest@example.com',
         expo_push_token: expoPushToken || '',
         booking_type: bookingType,
         channel,
@@ -512,6 +708,24 @@ export default function App() {
             </Text>
           </TouchableOpacity>
 
+          <Text style={styles.authDivider}>or continue with</Text>
+          <View style={styles.socialAuthRow}>
+            <TouchableOpacity
+              style={[styles.socialAuthBtn, authBusy && { opacity: 0.6 }]}
+              onPress={() => handleOAuthSignIn('apple')}
+              disabled={authBusy}
+            >
+              <Text style={styles.socialAuthText}>Apple</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.socialAuthBtn, authBusy && { opacity: 0.6 }]}
+              onPress={() => handleOAuthSignIn('google')}
+              disabled={authBusy}
+            >
+              <Text style={styles.socialAuthText}>Google</Text>
+            </TouchableOpacity>
+          </View>
+
           {authMode === 'signin' && (
             <TouchableOpacity onPress={handleForgotPassword} style={styles.switchAuthBtn} disabled={authBusy}>
               <Text style={styles.switchAuthText}>Forgot password?</Text>
@@ -542,6 +756,13 @@ export default function App() {
         </View>
         <TouchableOpacity style={styles.vipBtn} onPress={startFoundingCheckout}>
           <Text style={styles.vipBtnText}>Founding $99/yr</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={styles.profileBtn}
+          onPress={() => setProfileModalVisible(true)}
+          disabled={!profileLoaded}
+        >
+          <Text style={styles.profileBtnText}>Profile</Text>
         </TouchableOpacity>
         <TouchableOpacity style={styles.logoutBtn} onPress={handleSignOut}>
           <Text style={styles.logoutText}>Out</Text>
@@ -683,9 +904,17 @@ export default function App() {
       <Text style={styles.sectionTitle}>Your Contact Info (Used on Booking)</Text>
       <TextInput
         style={styles.input}
-        placeholder="Full Name (e.g., Mr. Fox)"
+        placeholder="Full name"
         value={userName}
         onChangeText={setUserName}
+      />
+      <TextInput
+        style={styles.input}
+        placeholder="Contact email"
+        value={userEmail}
+        onChangeText={setUserEmail}
+        keyboardType="email-address"
+        autoCapitalize="none"
       />
       <TextInput
         style={styles.input}
@@ -754,6 +983,108 @@ export default function App() {
           );
         })
       )}
+      <Modal
+        visible={profileModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setProfileModalVisible(false)}
+      >
+        <View style={styles.profileModalBackdrop}>
+          <ScrollView contentContainerStyle={styles.profileModal} keyboardShouldPersistTaps="handled">
+            <Text style={styles.profileModalTitle}>Your Concierge Profile</Text>
+            <Text style={styles.profileModalDescription}>
+              Add contact details for bookings, then mark the services you use or may want to use.
+            </Text>
+            <Text style={styles.label}>Name</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Full name"
+              value={userName}
+              onChangeText={setUserName}
+              editable={!profileSaving}
+            />
+            <Text style={styles.label}>Contact email</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="you@example.com"
+              value={userEmail}
+              onChangeText={setUserEmail}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              editable={!profileSaving}
+            />
+            <Text style={styles.label}>Phone</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="+13134505955"
+              value={userPhone}
+              onChangeText={setUserPhone}
+              keyboardType="phone-pad"
+              editable={!profileSaving}
+            />
+            <Text style={styles.sectionTitle}>Services</Text>
+            <Text style={styles.profileModalDescription}>
+              Choose “Use” for services you already use or “Later” to save your interest.
+            </Text>
+            {SERVICE_PROVIDERS.map((provider) => (
+              <View key={provider.id} style={styles.providerPreferenceRow}>
+                <View style={styles.providerMeta}>
+                  <Text style={styles.providerName}>{provider.name}</Text>
+                  <Text style={styles.providerCategory}>{provider.category}</Text>
+                </View>
+                <View style={styles.providerChoiceRow}>
+                  <TouchableOpacity
+                    style={[
+                      styles.providerChoice,
+                      providersUsing.includes(provider.id) && styles.providerChoiceActive,
+                    ]}
+                    onPress={() => setProviderPreference(provider.id, 'using')}
+                    disabled={profileSaving}
+                  >
+                    <Text style={[
+                      styles.providerChoiceText,
+                      providersUsing.includes(provider.id) && styles.providerChoiceTextActive,
+                    ]}>Use</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[
+                      styles.providerChoice,
+                      providersInterested.includes(provider.id) && styles.providerChoiceActive,
+                    ]}
+                    onPress={() => setProviderPreference(provider.id, 'interested')}
+                    disabled={profileSaving}
+                  >
+                    <Text style={[
+                      styles.providerChoiceText,
+                      providersInterested.includes(provider.id) && styles.providerChoiceTextActive,
+                    ]}>Later</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            ))}
+            <Text style={styles.profilePrivacyNote}>
+              This only saves your selections. Provider passwords and payment card details are not stored in Concierge.
+            </Text>
+            <TouchableOpacity
+              style={[styles.submitBtn, profileSaving && { opacity: 0.6 }]}
+              onPress={saveProfile}
+              disabled={profileSaving}
+            >
+              <Text style={styles.submitText}>{profileSaving ? 'Saving...' : 'Save Profile'}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.switchAuthBtn}
+              onPress={() => {
+                profilePromptedUser.current = session?.user?.id;
+                setProfileModalVisible(false);
+              }}
+              disabled={profileSaving}
+            >
+              <Text style={styles.switchAuthText}>Do this later</Text>
+            </TouchableOpacity>
+          </ScrollView>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
@@ -770,13 +1101,13 @@ async function registerForPushNotificationsAsync() {
   if (Platform.OS === 'android') {
     await Notifications.setNotificationChannelAsync('default', {
       name: 'default',
-      importance: Notifications.AndroidImportance.MAX,
+      importance: AndroidImportance.MAX,
     });
   }
   try {
     const tokenData = await Notifications.getExpoPushTokenAsync();
     return tokenData.data;
-  } catch (e) {
+  } catch (_error) {
     return null;
   }
 }
@@ -875,4 +1206,60 @@ const styles = StyleSheet.create({
     marginTop: 10,
   },
   calBtnText: { color: '#FFF', fontSize: 13, fontWeight: '700' },
+  authDivider: { color: '#64748B', textAlign: 'center', fontSize: 13, marginTop: 4, marginBottom: 12 },
+  socialAuthRow: { flexDirection: 'row', gap: 10 },
+  socialAuthBtn: {
+    flex: 1,
+    minHeight: 46,
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 8,
+    backgroundColor: '#FFF',
+  },
+  socialAuthText: { color: '#0F172A', fontSize: 14, fontWeight: '700' },
+  profileBtn: { backgroundColor: '#DBEAFE', paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8 },
+  profileBtnText: { color: '#1D4ED8', fontSize: 11, fontWeight: '700' },
+  profileEditLink: { alignSelf: 'flex-start', marginTop: -4, marginBottom: 10 },
+  profileEditText: { fontSize: 13, color: '#2563EB', fontWeight: '600' },
+  profileModalBackdrop: {
+    flex: 1,
+    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+  },
+  profileModal: {
+    backgroundColor: '#FFF',
+    borderTopLeftRadius: 16,
+    borderTopRightRadius: 16,
+    padding: 20,
+    paddingBottom: 32,
+  },
+  profileModalTitle: { fontSize: 21, fontWeight: '800', color: '#0F172A', marginBottom: 8 },
+  profileModalDescription: { color: '#475569', fontSize: 13, lineHeight: 19, marginBottom: 12 },
+  providerPreferenceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+    paddingVertical: 9,
+  },
+  providerMeta: { flex: 1 },
+  providerName: { color: '#0F172A', fontSize: 14, fontWeight: '700' },
+  providerCategory: { color: '#64748B', fontSize: 12, marginTop: 2 },
+  providerChoiceRow: { flexDirection: 'row', gap: 6 },
+  providerChoice: {
+    minWidth: 56,
+    paddingVertical: 7,
+    paddingHorizontal: 8,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 6,
+  },
+  providerChoiceActive: { backgroundColor: '#0F172A', borderColor: '#0F172A' },
+  providerChoiceText: { color: '#334155', fontSize: 12, fontWeight: '600' },
+  providerChoiceTextActive: { color: '#FFF' },
+  profilePrivacyNote: { color: '#64748B', fontSize: 12, lineHeight: 17, marginTop: 12 },
 });

@@ -52,7 +52,7 @@ VAPI_API_KEY = os.getenv("VAPI_API_KEY", "")
 VAPI_PHONE_NUMBER_ID = os.getenv("VAPI_PHONE_NUMBER_ID", "")
 PUBLIC_BASE_URL = os.getenv(
     "PUBLIC_BASE_URL",
-    os.getenv("RAILWAY_PUBLIC_DOMAIN", os.getenv("NGROK_BASE_URL", "https://railway.app")),
+    os.getenv("RAILWAY_PUBLIC_DOMAIN") or os.getenv("NGROK_BASE_URL") or "https://concierge-mvp-production.up.railway.app",
 ).rstrip("/")
 if PUBLIC_BASE_URL and not PUBLIC_BASE_URL.startswith("http"):
     PUBLIC_BASE_URL = f"https://{PUBLIC_BASE_URL}"
@@ -394,8 +394,8 @@ class VenueTextLookupRequest(BaseModel):
 
 class CheckoutSessionRequest(BaseModel):
     email: Optional[str] = None
-    success_url: str = "railway.app"
-    cancel_url: str = "railway.app"
+    success_url: str = "https://railway.app"
+    cancel_url: str = "https://railway.app"
 
 
 # ---------------------------------------------------------------------------
