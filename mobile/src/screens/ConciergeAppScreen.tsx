@@ -1117,10 +1117,7 @@ export default function ConciergeAppScreen() {
   const [refreshSignal, setRefreshSignal] = useState(0);
 
   useEffect(() => {
-    if (!supabase) {
-      setAuthLoading(false);
-      return;
-    }
+    if (!supabase) return;
 
     let active = true;
     supabase.auth.getSession().then(({ data, error }) => {
