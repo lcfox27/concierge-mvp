@@ -19,9 +19,11 @@ import {
 import * as Notifications from 'expo-notifications';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
+import type { Session } from '@supabase/supabase-js';
+import AuthScreen from '@/components/AuthScreen';
+import { supabase } from '@/lib/supabase';
 
-const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL || 'https://your-domain.up.railway.app';
-const APP_API_KEY = process.env.EXPO_PUBLIC_APP_API_KEY || 'your_app_api_key';
+const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL;
 const CONTACT_STORAGE_KEY = 'concierge.contact.v1';
 const TIME_OPTIONS = [
   '9:00 AM', '9:30 AM', '10:00 AM', '10:30 AM', '11:00 AM', '11:30 AM',
@@ -121,13 +123,26 @@ const CATEGORIES = [
 ];
 
 async function apiFetch(path: string, options: RequestInit = {}) {
+  if (!API_BASE_URL) {
+    throw new Error('The backend URL is not configured for this build.');
+  }
+  if (!supabase) {
+    throw new Error('Supabase authentication is not configured for this build.');
+  }
+
+  const { data, error } = await supabase.auth.getSession();
+  if (error) throw error;
+  if (!data.session) {
+    throw new Error('Your session has expired. Sign in again to continue.');
+  }
+
+  const headers = new Headers(options.headers);
+  headers.set('Content-Type', 'application/json');
+  headers.set('Authorization', `Bearer ${data.session.access_token}`);
+
   const res = await fetch(`${API_BASE_URL}${path}`, {
     ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      'X-API-Key': APP_API_KEY, 'Bypass-Tunnel-Reminder': 'true', 'X-Github-Token': 'true',
-      ...(options.headers || {}),
-    },
+    headers,
   });
   if (!res.ok) {
     const errText = await res.text();
@@ -1026,18 +1041,89 @@ export function BookingsDashboard({ refreshSignal }: { refreshSignal: number }) 
 }
 
 export default function ConciergeAppScreen() {
+  const [session, setSession] = useState<Session | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'new' | 'list'>('new');
   const [expoPushToken, setExpoPushToken] = useState('');
   const [refreshSignal, setRefreshSignal] = useState(0);
 
   useEffect(() => {
-    registerForPushNotificationsAsync().then(setExpoPushToken);
+    if (!supabase) {
+      setAuthLoading(false);
+      return;
+    }
+
+    let active = true;
+    supabase.auth.getSession().then(({ data, error }) => {
+      if (!active) return;
+      if (error) {
+        Alert.alert('Authentication Error', error.message);
+      } else {
+        setSession(data.session);
+      }
+      setAuthLoading(false);
+    }).catch((error: unknown) => {
+      if (!active) return;
+      Alert.alert(
+        'Authentication Error',
+        error instanceof Error ? error.message : 'Could not restore your session.'
+      );
+      setAuthLoading(false);
+    });
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession);
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
   }, []);
+
+  useEffect(() => {
+    if (!session) return;
+    registerForPushNotificationsAsync().then(setExpoPushToken);
+  }, [session]);
+
+  if (!API_BASE_URL || !supabase) {
+    return (
+      <SafeAreaView style={styles.safeArea}>
+        <View style={styles.authConfigError}>
+          <Text style={styles.headerTitle}>App Configuration Needed</Text>
+          <Text style={styles.emptyText}>
+            This build is missing the backend URL or Supabase authentication settings.
+          </Text>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (authLoading) {
+    return (
+      <SafeAreaView style={styles.safeArea}>
+        <ActivityIndicator style={styles.authLoading} size="large" color="#208AEF" />
+      </SafeAreaView>
+    );
+  }
+
+  if (!session) return <AuthScreen client={supabase} />;
 
   return (
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.topBar}>
-        <Text style={styles.headerTitle}>Concierge AI</Text>
+        <View style={styles.topBarHeading}>
+          <Text style={styles.headerTitle}>Concierge AI</Text>
+          <TouchableOpacity
+            onPress={() => {
+              void supabase.auth.signOut().then(({ error }) => {
+                if (error) Alert.alert('Sign Out Failed', error.message);
+              });
+            }}
+          >
+            <Text style={styles.signOutText}>Sign Out</Text>
+          </TouchableOpacity>
+        </View>
         <View style={styles.tabSwitch}>
           <TouchableOpacity
             style={[styles.tabBtn, activeTab === 'new' && styles.tabBtnActive]}
@@ -1074,6 +1160,10 @@ export default function ConciergeAppScreen() {
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: '#F9FAFB' },
+  authLoading: { flex: 1 },
+  authConfigError: { flex: 1, justifyContent: 'center', padding: 24 },
+  topBarHeading: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  signOutText: { color: '#1D4ED8', fontSize: 14, fontWeight: '600', padding: 8 },
   topBar: {
     paddingHorizontal: 16,
     paddingVertical: 12,
