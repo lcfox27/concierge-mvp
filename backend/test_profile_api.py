@@ -80,3 +80,24 @@ class ProfileApiTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 422)
         save_profile.assert_not_awaited()
+
+    def test_venue_lookup_returns_official_website(self):
+        main.app.dependency_overrides[main.get_current_user_id] = lambda: "user-a"
+        place = {
+            "displayName": {"text": "Example Venue"},
+            "internationalPhoneNumber": "+15555550123",
+            "formattedAddress": "123 Main St",
+            "googleMapsUri": "https://maps.example/venue",
+            "websiteUri": "https://venue.example",
+        }
+        with (
+            patch("main.GOOGLE_PLACES_API_KEY", "test-key"),
+            patch("main.search_google_places", new=AsyncMock(return_value=[place])),
+        ):
+            response = TestClient(main.app).post(
+                "/lookup-venue",
+                json={"query": "Example Venue", "regionCode": "US"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["results"][0]["websiteUri"], "https://venue.example")

@@ -331,6 +331,7 @@ async def search_google_places(text_query: str, region_code: str = "US", page_si
             "places.displayName",
             "places.formattedAddress",
             "places.googleMapsUri",
+            "places.websiteUri",
             "places.nationalPhoneNumber",
             "places.internationalPhoneNumber",
         ]),
@@ -403,6 +404,7 @@ async def lookup_venue(
             "phoneNumber": norm_phone,
             "formattedAddress": p.get("formattedAddress", ""),
             "mapsUrl": p.get("googleMapsUri", ""),
+            "websiteUri": p.get("websiteUri", ""),
         })
     return {"results": results}
 
