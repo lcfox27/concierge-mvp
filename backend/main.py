@@ -274,16 +274,26 @@ async def user_db_get_profile(user: AuthenticatedUser) -> Optional[Dict[str, Any
 async def db_get_profile(user_id: str) -> Optional[Dict[str, Any]]:
     if not supabase:
         raise HTTPException(status_code=503, detail="Profile storage is not configured")
-    res = await asyncio.to_thread(
-        lambda: supabase.table("profiles").select("*").eq("id", user_id).limit(1).execute()
-    )
-    return res.data[0] if res.data else None
+    try:
+        res = await asyncio.to_thread(
+            lambda: supabase.table("profiles").select("*").eq("id", user_id).limit(1).execute()
+        )
+    except Exception as error:
+        raise HTTPException(status_code=502, detail=f"Profile read failed: {error}") from error
+    rows = res.data or []
+    return rows[0] if isinstance(rows, list) and rows else None
 
 async def db_upsert_profile(profile_data: Dict[str, Any]):
     if not supabase:
         return
-    profile_data["updated_at"] = datetime.now(timezone.utc).isoformat()
-    await asyncio.to_thread(lambda: supabase.table("profiles").upsert(profile_data).execute())
+    payload = dict(profile_data)
+    payload["updated_at"] = datetime.now(timezone.utc).isoformat()
+    try:
+        await asyncio.to_thread(
+            lambda: supabase.table("profiles").upsert(payload, on_conflict="id").execute()
+        )
+    except Exception as error:
+        raise HTTPException(status_code=502, detail=f"Profile save failed: {error}") from error
 
 # ---------------------------------------------------------------------------
 # Security & Auth Dependencies
@@ -788,7 +798,10 @@ async def run_playwright_booking(booking: Dict[str, Any]) -> Dict[str, Any]:
     if runtime_booking.get("portal_password"):
         runtime_booking["portal_password"] = decrypt_secret(runtime_booking["portal_password"])
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
+        browser = await p.chromium.launch(
+            headless=True,
+            args=["--disable-http2", "--disable-blink-features=AutomationControlled"],
+        )
         context = await browser.new_context(
             user_agent=(
                 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
