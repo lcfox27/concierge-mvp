@@ -575,11 +575,13 @@ async def stripe_webhook(
             res = await asyncio.to_thread(
                 lambda: supabase.table("profiles").select("*").eq("stripe_customer_id", customer_id).execute()
             )
-            if res.data:
-                profile = res.data[0]
+            rows = cast(list[dict[str, Any]], res.data or [])
+            if rows:
+                profile = rows[0]
                 profile["subscription_status"] = sub_status
                 await db_upsert_profile(profile)
     return {"received": True}
+
 
 # ---------------------------------------------------------------------------
 # Startup & Unified Dispatcher
@@ -603,7 +605,8 @@ async def startup_event():
             lambda: supabase.table("bookings").select("*").eq("status", "scheduled").execute()
         )
         now_utc = datetime.now(timezone.utc)
-        for row in res.data or []:
+        rows = cast(list[dict[str, Any]], res.data or [])
+        for row in rows:
             BOOKINGS[row["id"]] = row
             run_time = to_utc(row.get("trigger_at"))
             if not run_time:
@@ -625,6 +628,7 @@ async def startup_event():
                     await finalize_booking_outcome(row)
                 except Exception:
                     logger.exception("Could not finalize missed booking %s", row["id"])
+
 
 async def execute_booking(booking_id: str):
     booking = await db_get_booking(booking_id)
