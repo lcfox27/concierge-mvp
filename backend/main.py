@@ -50,6 +50,7 @@ scheduler = AsyncIOScheduler(timezone=timezone.utc)
 
 VAPI_API_KEY = os.getenv("VAPI_API_KEY", "")
 VAPI_PHONE_NUMBER_ID = os.getenv("VAPI_PHONE_NUMBER_ID", "")
+VAPI_ASSISTANT_ID = os.getenv("VAPI_ASSISTANT_ID", "cbb5da02-1467-45a5-84a4-0c00055aa072")
 PUBLIC_BASE_URL = os.getenv(
     "PUBLIC_BASE_URL",
     os.getenv("RAILWAY_PUBLIC_DOMAIN") or os.getenv("NGROK_BASE_URL") or "https://concierge-mvp-production.up.railway.app",
@@ -706,8 +707,19 @@ def build_vapi_payload(booking: Dict[str, Any]) -> Dict[str, Any]:
         "phoneNumberId": VAPI_PHONE_NUMBER_ID,
         "customer": {"number": booking["venue_phone"]},
         "metadata": {"booking_id": booking["id"]},
-        "assistant": {
-            "name": "Concierge Booking Agent",
+        "assistantId": VAPI_ASSISTANT_ID,
+        "assistantOverrides": {
+            "variableValues": {
+                "booking_type": booking["booking_type"],
+                "venue_name": booking["venue_name"],
+                "target_date": booking["target_date"],
+                "preferred_time": booking["preferred_time"],
+                "fallback_window": booking["fallback_window"],
+                "party_size": str(booking["party_size"]),
+                "user_name": booking["user_name"],
+                "user_phone": booking["user_phone"],
+                "user_email": booking["user_email"],
+            },
             "model": {
                 "provider": "openai",
                 "model": "gpt-4o-mini",
@@ -737,8 +749,6 @@ def build_vapi_payload(booking: Dict[str, Any]) -> Dict[str, Any]:
                     },
                 ],
             },
-            "voice": {"provider": "11labs", "voiceId": "burt"},
-            "transcriber": {"provider": "deepgram", "model": "nova-2", "language": "en-US"},
             "voicemailDetection": {"provider": "vapi"},
             "voicemailMessage": "",
             "maxDurationSeconds": 240,
