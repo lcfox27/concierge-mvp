@@ -219,3 +219,12 @@ ALTER TABLE public.subscribers ENABLE ROW LEVEL SECURITY;
 
 \unrestrict 6DIjSbI0uNV9eOjcXqJiyyihfxhoO5olLWZeYdzphZMg1UlMMezOURm6DCum5yH
 
+grant usage on schema public to anon, authenticated, service_role;
+
+grant select, insert, update, delete on table public.profiles to service_role;
+grant select, insert, update, delete on table public.bookings to service_role;
+
+grant select, insert, update on table public.profiles to authenticated;
+grant select, insert, update, delete on table public.bookings to authenticated;
+
+grant usage, select on all sequences in schema public to authenticated, service_role;
