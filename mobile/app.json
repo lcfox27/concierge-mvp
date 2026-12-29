@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Concierge Booking Services",
+    "name": "Concierge AI",
     "slug": "concierge-mvp",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -10,7 +10,7 @@
     "ios": {
       "icon": "./assets/expo.icon",
       "supportsTablet": true,
-      "bundleIdentifier": "com.lcfox27.conciergemvp",
+      "bundleIdentifier": "com.lcfox27.mobile",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
       }
@@ -50,11 +50,11 @@
       "policy": "appVersion"
     },
     "updates": {
-      "url": "https://u.expo.dev/9ed7c47b-fb86-4819-9434-309406d6b432"
+      "url": "https://expo.dev"
     },
     "extra": {
       "eas": {
-        "projectId": "9ed7c47b-fb86-4819-9434-309406d6b432"
+        "projectId": "d56cbebc-4124-4f73-8b8b-d638ab5e7f7e"
       }
     }
   }
